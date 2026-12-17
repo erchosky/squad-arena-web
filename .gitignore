@@ -1,0 +1,12 @@
+.DS_Store
+*.apk
+/apks/
+/asset_pack/
+/decoded_csv/
+/decompiled_apktool/
+/decompiled_jadx/
+/local_converted/
+/native_libs/
+/splits_decoded/
+/squad-arena/src/data/apkLogicData.ts
+/squad-arena/public/portraits/

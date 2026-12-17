@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#2d9cdb" />
+    <link rel="icon" href="data:," />
+    <title>SQUAD ARENA · Edición Completa</title>
+  </head>
+  <body>
+    <main id="app">
+      <!-- 3D WebGL Scene + Crisp 2D World-Space Overlay -->
+      <canvas id="game-canvas" aria-label="Arena 3D de Squad Arena"></canvas>
+      <canvas id="world-overlay" aria-hidden="true"></canvas>
+
+      <!-- ================= PRE-2.0 SPLASH / TITLE SCREEN (UNLOCKS REAL AUDIO) ================= -->
+      <section id="screen-splash" class="screen-layer splash-overlay" aria-label="Pantalla de inicio">
+        <div class="splash-card">
+          <div class="splash-kicker">EDICIÓN CLÁSICA PRE-2.0 · LOCAL</div>
+          <h1 class="splash-title">SQUAD ARENA</h1>
+          <p class="splash-sub">39 Héroes Pre-2.0 · 7 Mundos y Jefes Reales · 14 Modificadores · 8 Hechizos · Audio Original</p>
+          <div class="splash-badges">
+            <span>⚔️ 114 Animaciones 3D</span>
+            <span>👹 7 Jefes de Mundo 3D</span>
+            <span>🏗️ Plaza 3D Interactiva</span>
+          </div>
+          <button id="btn-enter-plaza" class="btn-play-primary splash-cta" type="button">
+            <span>▶ ¡TOCA PARA ENTRAR A LA PLAZA!</span>
+          </button>
+          <div id="splash-load-status" class="splash-status">⏳ Cargando modelos 3D, mapas y audio original...</div>
+        </div>
+      </section>
+
+      <!-- ================= PLAZA / HOME MENU (EXACT SQUAD BUSTERS PRE-2.0 LAYOUT) ================= -->
+      <section id="screen-plaza" class="screen-layer">
+        <!-- Top Bar: Left = Profile + Viaje de Squad bar | Right = Monedas, Cofre Estelar, Menú -->
+        <header class="plaza-topbar sb-topbar">
+          <div class="sb-top-left">
+            <button id="btn-open-profile" class="sb-profile-btn" type="button" title="Perfil y Estadísticas">
+              <div class="sb-avatar-box">
+                <img src="/local-assets/profile_pictures/classic_barbarian.png" alt="Avatar" draggable="false" />
+              </div>
+              <div class="sb-profile-text">
+                <strong id="plaza-player-name">ErChosky</strong>
+                <span class="sb-trophy-line"><img class="ui-ico sm" src="/local-converted/ui/icon_trophy.png" alt="" /> <span id="plaza-trophies" class="num">1240</span> · <span id="plaza-wins" class="num">0</span> Victorias</span>
+              </div>
+            </button>
+
+            <button class="sb-journey-bar-btn" data-tab="journey" type="button" title="Viaje de Squad">
+              <span class="sb-journey-world-icon" id="topbar-world-icon">🌿</span>
+              <div class="sb-journey-bar-mid">
+                <span class="sb-journey-label" id="topbar-journey-label"><span class="journey-prefix">VIAJE DE SQUAD · </span><span id="topbar-journey-world">MUNDO VERDE</span></span>
+                <div class="sb-journey-track">
+                  <div id="topbar-energy-fill" class="sb-journey-fill" style="width: 65%"></div>
+                  <span class="sb-journey-num num"><img class="ui-ico xs" src="/local-converted/ui/icon_energy.png" alt="" /> <span id="plaza-energy">180</span></span>
+                </div>
+              </div>
+              <img class="ui-ico md" src="/local-converted/ui/icon_star_chest.png" alt="" />
+            </button>
+          </div>
+
+          <div class="sb-top-right">
+            <button id="btn-top-starchest" class="sb-res-pill star" type="button" title="Cofre Estelar (500 Fichas)">
+              <img class="ui-ico sm" src="/local-converted/ui/icon_star.png" alt="" />
+              <strong id="plaza-star-tokens" class="num">470/500</strong>
+            </button>
+            <button class="sb-res-pill coins" data-tab="shop" type="button" title="Monedas · Abrir Tienda">
+              <img class="ui-ico sm" src="/local-converted/ui/icon_coin.png" alt="" />
+              <strong id="plaza-coins" class="num">12.500</strong>
+              <span class="sb-plus-dot">+</span>
+            </button>
+            <button id="btn-mute" class="sb-square-top-btn" type="button" title="Sonido">🔊</button>
+            <button id="btn-settings" class="sb-square-top-btn menu-btn" type="button" title="Menú, Ajustes y Controles">☰</button>
+          </div>
+        </header>
+
+        <!-- Home View: 100% OPEN SUNNY 3D PLAZA IN THE CENTER! Compact Supercell Square Buttons on Edges! -->
+        <div id="plaza-tab-home" class="plaza-home-view sb-home-view">
+          <div class="sb-side-columns">
+            <!-- Left Edge: Compact Square Supercell Icon Buttons (REAL APK SPRITES!) -->
+            <nav class="sb-edge-col left" aria-label="Accesos izquierdos de la Plaza">
+              <button class="sb-sq-btn orange" data-tab="shop" type="button">
+                <img class="sb-sq-sprite" src="/local-converted/ui/icon_shop.png" alt="" draggable="false" />
+                <span class="sb-sq-label">Tienda</span>
+                <span id="badge-shop-free" class="sb-corner-badge red" hidden>¡GRATIS!</span>
+              </button>
+              <button class="sb-sq-btn emerald" data-tab="pass" type="button">
+                <img class="sb-sq-sprite wide" src="/local-converted/ui/icon_pass.png" alt="" draggable="false" />
+                <span class="sb-sq-label">Pase</span>
+                <span id="badge-pass-ready" class="sb-corner-badge gold">NV.2</span>
+              </button>
+              <button class="sb-sq-btn purple" data-tab="creator" type="button">
+                <img class="sb-sq-sprite" src="/local-converted/ui/icon_star.png" alt="" draggable="false" />
+                <span class="sb-sq-label">Mi Héroe</span>
+              </button>
+              <button class="sb-sq-btn royal" data-tab="plazabuild" type="button">
+                <span class="sb-sq-icon">🏗️</span>
+                <span class="sb-sq-label">Plaza 3D</span>
+              </button>
+            </nav>
+
+            <!-- Right Edge: Compact Square Supercell Icon Buttons (REAL APK SPRITES!) -->
+            <nav class="sb-edge-col right" aria-label="Accesos derechos de la Plaza">
+              <button class="sb-sq-btn royal" data-tab="quests" type="button">
+                <img class="sb-sq-sprite" src="/local-converted/ui/icon_book.png" alt="" draggable="false" />
+                <span class="sb-sq-label">Libro</span>
+                <span id="badge-quests-ready" class="sb-corner-badge green" hidden>0</span>
+              </button>
+              <button class="sb-sq-btn gold" data-tab="starchest" type="button">
+                <img class="sb-sq-sprite" src="/local-converted/ui/icon_star_chest.png" alt="" draggable="false" />
+                <span class="sb-sq-label">Estelar</span>
+                <span id="badge-star-ready" class="sb-corner-badge red" hidden>¡ABRIR!</span>
+              </button>
+              <div class="sb-streak-mini-card" title="Racha de victorias Top 5 (da toques extra al cofre)">
+                <span class="sb-streak-flame">🔥</span>
+                <strong id="plaza-streak" class="num">3</strong>
+                <small>Racha</small>
+              </div>
+            </nav>
+          </div>
+
+          <!-- Bottom Bar: Iconic Bottom-Left SQUAD Button | Iconic Bottom-Right Mode Card + Multiplier + JUGAR -->
+          <div class="sb-bottom-bar">
+            <div class="sb-bottom-left">
+              <button class="sb-squad-hero-btn" data-tab="squad" type="button">
+                <div class="sb-squad-btn-art">
+                  <img src="/local-assets/profile_pictures/classic_barbarian.png" alt="Squad" draggable="false" />
+                </div>
+                <span class="sb-squad-btn-title">SQUAD</span>
+                <span id="badge-evolve-count" class="sb-evolve-count-bubble" hidden>4</span>
+              </button>
+            </div>
+
+            <div class="sb-bottom-right">
+              <!-- Compact Mode & World Selector Card (replaces 4 tiny web pills!) -->
+              <button id="btn-mode-card" class="sb-mode-card" data-tab="modes" type="button">
+                <span id="mode-card-world" class="sb-mode-world-pill">🌿 Mundo Verde</span>
+                <strong id="mode-card-title">💎 CAZA DE GEMAS</strong>
+                <small id="mode-card-meta">🎲 Aleatorio · 🤖 Competitivo · 4:00</small>
+              </button>
+
+              <!-- Chest Tickets + Multiplier Bubble -->
+              <button id="btn-cycle-mult" class="sb-mult-bubble" type="button" title="Boletos y Multiplicador de Cofre (pulsa para activar x2/x3/x4)">
+                <span class="sb-tickets-mini"><img class="ui-ico xs" src="/local-converted/ui/icon_ticket.png" alt="" /> <span id="plaza-tickets" class="num">3/3</span></span>
+                <strong id="plaza-mult-label">x1</strong>
+                <small>Cofre</small>
+              </button>
+
+              <!-- Giant Iconic Skewed Golden JUGAR Button + Win Streak Badge -->
+              <div class="play-btn-wrap">
+                <span id="play-streak-badge" class="play-streak-badge">🔥 RACHA 3</span>
+                <button id="btn-play" class="btn-play-primary sb-play-btn" type="button">
+                  <span>JUGAR</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Escuadrón Tab (Full-Screen Supercell Blue Sunburst + Live 3D Hero Pedestal Detail!) -->
+        <div id="plaza-tab-squad" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button id="btn-squad-back" class="sc-back-btn" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2 id="squad-header-title">🛡️ PERSONAJES</h2>
+              <span class="sc-header-pill">Mazo: <strong id="lineup-count" class="num">38/38</strong></span>
+              <button id="btn-preset-meta15" class="sc-preset-btn" type="button" title="Mazo Competitivo Liga de Escuadrones (15 héroes meta)">🏆 Meta Top 1 (15)</button>
+              <button id="btn-preset-all" class="sc-preset-btn" type="button" title="Activar todos los héroes disponibles">🌟 Todos</button>
+            </div>
+            <div class="sc-header-currencies">
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_star.png" alt="" /> <strong id="squad-stars-val" class="num">470/500</strong></span>
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" /> <strong id="squad-coins-val" class="num">12.500</strong></span>
+            </div>
+          </div>
+
+          <!-- View A: Full-Screen Rarity-Colored Character Cards Grid -->
+          <div id="squad-grid-view" class="sc-grid-stage">
+            <div id="hero-grid" class="sc-hero-grid"></div>
+          </div>
+
+          <!-- View B: Live 3D Hero Showcase Pedestal (Left = Live 3D WebGL, Right = Evolution & Star Abilities) -->
+          <div id="squad-detail-view" class="sc-detail-stage" hidden>
+            <div id="hero-3d-hitbox" class="sc-3d-hitbox" title="¡Toca al héroe 3D para ver su ataque!">
+              <div id="hero-stage-banner" class="sc-stage-banner"></div>
+              <div class="sc-tap-3d-hint">👆 Toca el modelo 3D para atacar</div>
+            </div>
+            <aside id="hero-inspector" class="sc-hero-inspector"></aside>
+          </div>
+        </div>
+
+        <!-- Tienda Pre-2.0 Tab (Full-Screen Striped Awning + Saturated Supercell Shop Sections!) -->
+        <div id="plaza-tab-shop" class="plaza-panel-view sc-fullscreen sc-shop-screen" hidden>
+          <div class="sc-shop-awning" aria-hidden="true"></div>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>🛒 TIENDA DE LA PLAZA</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <button id="btn-refresh-shop" class="sc-action-pill" type="button"><img class="ui-ico xs" src="/local-converted/ui/icon_reroll.png" alt="" /> REFRESCAR</button>
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" /> <strong id="shop-coins-val" class="num">12.500</strong></span>
+            </div>
+          </div>
+          <div id="shop-sections" class="sc-shop-scroll">
+            <div class="sc-section-ribbon gold">⭐ OFERTAS DIARIAS DE PERSONAJES</div>
+            <div id="shop-grid-daily" class="sc-shop-row"></div>
+            <div class="sc-section-ribbon purple">🎟️ BOLETOS Y MULTIPLICADORES DE COFRE</div>
+            <div id="shop-grid-extras" class="sc-shop-row"></div>
+          </div>
+        </div>
+
+        <!-- Libro de Misiones Tab -->
+        <div id="plaza-tab-quests" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>📜 LIBRO DE MISIONES</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <button id="btn-reset-quests" class="sc-action-pill" type="button">🔄 NUEVAS MISIONES</button>
+            </div>
+          </div>
+          <div id="quests-list" class="sc-list-scroll"></div>
+        </div>
+
+        <!-- Cofre Estelar Tab -->
+        <div id="plaza-tab-starchest" class="plaza-panel-view sc-fullscreen sc-star-screen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>⭐ COFRES ESTELARES</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_star.png" alt="" /> <strong id="star-panel-tokens" class="num">470/500</strong></span>
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" /> <strong id="star-panel-coins" class="num">12.500</strong></span>
+            </div>
+          </div>
+          <div id="starchest-body" class="starchest-body"></div>
+        </div>
+
+        <!-- Pase de Gemas Tab (Authentic Pre-2.0 Gem Pass!) -->
+        <div id="plaza-tab-pass" class="plaza-panel-view sc-fullscreen sc-pass-screen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>💎 PASE DE GEMAS</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_trophy.png" alt="" /> <strong id="pass-trophies-val" class="num">1240</strong></span>
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" /> <strong id="pass-coins-val" class="num">12.500</strong></span>
+            </div>
+          </div>
+          <div id="pass-list" class="sc-list-scroll"></div>
+        </div>
+
+        <!-- Mejoras 3D de la Plaza Tab (Real plaza_object_*.glb buildings!) -->
+        <div id="plaza-tab-plazabuild" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>🏗️ MEJORAS 3D DE TU PLAZA</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <span class="sc-mini-chip">⭐ <strong id="plazabuild-stars-val" class="num">470/500</strong></span>
+              <span class="sc-mini-chip"><img class="ui-ico coin" src="/local-converted/ui/icon_coin.png" alt="monedas" draggable="false" /> <strong id="plazabuild-coins-val" class="num">12.500</strong></span>
+            </div>
+          </div>
+          <div id="plazabuild-grid" class="sc-shop-scroll"></div>
+        </div>
+
+        <!-- Viaje de Escuadrones Tab -->
+        <div id="plaza-tab-journey" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>🗺️ VIAJE DE ESCUADRONES</h2>
+            </div>
+            <div class="sc-header-currencies">
+              <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_energy.png" alt="" /> <strong id="journey-energy-val" class="num">180</strong></span>
+            </div>
+          </div>
+          <div id="journey-list" class="sc-list-scroll"></div>
+        </div>
+
+        <!-- Creador de Héroe -->
+        <div id="plaza-tab-creator" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>✨ CREADOR DE HÉROE PROPIO</h2>
+            </div>
+            <div class="sc-header-currencies"></div>
+          </div>
+          <form id="custom-hero-form" class="creator-form">
+            <div class="creator-grid">
+              <label class="creator-field">
+                <span>Nombre del Héroe</span>
+                <input id="ch-name" type="text" value="ErChosky" maxlength="16" required />
+              </label>
+              <label class="creator-field">
+                <span>Título / Subtítulo</span>
+                <input id="ch-sub" type="text" value="Top 1 España" maxlength="28" required />
+              </label>
+              <label class="creator-field">
+                <span>Rareza</span>
+                <select id="ch-rarity">
+                  <option value="common">Común (Cofre Azul)</option>
+                  <option value="rare">Raro (Cofre Naranja)</option>
+                  <option value="epic" selected>Épico (Cofre Morado)</option>
+                </select>
+              </label>
+              <label class="creator-field">
+                <span>Modelo 3D Base (con animaciones reales)</span>
+                <select id="ch-model">
+                  <option value="barbarianking">Rey Bárbaro (Cuerpo a Cuerpo)</option>
+                  <option value="barbarian">Bárbaro (Espadachín)</option>
+                  <option value="hogrider">Montapuercos (Velocista)</option>
+                  <option value="colt">Colt (Revólveres Rango)</option>
+                  <option value="archerqueen">Reina Arquera (Ballesta Rango)</option>
+                  <option value="wizard">Mago (Bolas de Fuego)</option>
+                  <option value="icewizard">Mago de Hielo (Abanico Gélido)</option>
+                  <option value="ruffs">Coronel Ruffs (Fusión Instantánea)</option>
+                  <option value="trader">Mercader (Generador de Gemas)</option>
+                  <option value="max">Max (Aura de Velocidad)</option>
+                  <option value="bandit">Bandida (Gemas + Jefe)</option>
+                  <option value="leon">León (Velocista Turbo)</option>
+                  <option value="bea">Bea (Aguijón Doble)</option>
+                  <option value="mavis">Mavis (Recolectora)</option>
+                  <option value="primo">El Primo (Tanque Luchador)</option>
+                  <option value="shelly">Shelly (Escopeta)</option>
+                  <option value="witch">Bruja (Invocadora)</option>
+                  <option value="battlehealer">Curandera Guerrera</option>
+                  <option value="dynamike">Dynamike (Dinamita)</option>
+                  <option value="medic">Médico (Sanador)</option>
+                  <option value="archer">Arquera (Lluvia de Flechas)</option>
+                  <option value="goblin">Duende (Monedas)</option>
+                  <option value="greg">Greg (Leñador)</option>
+                  <option value="chicken">Pollo (Botas Turbo)</option>
+                  <option value="bo">Bo (Cazador de Monstruos)</option>
+                  <option value="heavy">Peso Pesado (Ametralladora)</option>
+                  <option value="poco">Poco (Acorde Sanador)</option>
+                  <option value="nita">Nita (Oso Bruce 3D)</option>
+                  <option value="jessie">Jessie (Torreta Scrappy 3D)</option>
+                  <option value="penny">Penny (Tesoro Pirata)</option>
+                  <option value="tank">Chica Tanque (Cañón)</option>
+                  <option value="mortis">Mortis (Resucita Monstruos)</option>
+                  <option value="miner">Minero (Excava con Turbo)</option>
+                  <option value="pam">Pam (Estación de Curación)</option>
+                  <option value="frank">Frank (Martillazo Sísmico)</option>
+                  <option value="royaleking">Rey Real (Reclutas Reales 3D)</option>
+                  <option value="drt">Dr. T (Megacangrejo 3D)</option>
+                  <option value="optimus">Optimus Prime (Coloso Autobot)</option>
+                  <option value="elita">Elita-1 (Fuego Rápido Turbo)</option>
+                </select>
+              </label>
+              <label class="creator-field">
+                <span>Tipo de Ataque</span>
+                <select id="ch-ranged">
+                  <option value="melee">Cuerpo a Cuerpo (FastMoveToEnemy)</option>
+                  <option value="ranged">A Distancia (Proyectiles)</option>
+                </select>
+              </label>
+              <label class="creator-field">
+                <span>Vida Base (HP): <strong id="ch-hp-val" class="num">2800</strong></span>
+                <input id="ch-hp" type="range" min="1000" max="5000" step="100" value="2800" />
+              </label>
+              <label class="creator-field">
+                <span>Daño por Golpe: <strong id="ch-dmg-val" class="num">240</strong></span>
+                <input id="ch-dmg" type="range" min="80" max="420" step="10" value="240" />
+              </label>
+              <label class="creator-field">
+                <span>Radio Explosivo (Splash): <strong id="ch-splash-val" class="num">2.0</strong></span>
+                <input id="ch-splash" type="range" min="0" max="4.5" step="0.5" value="2.0" />
+              </label>
+            </div>
+            <div class="creator-footer">
+              <button class="btn-play-primary compact" type="submit">✨ CREAR HÉROE Y AÑADIR AL ESCUADRÓN</button>
+              <span id="ch-status" class="creator-status"></span>
+            </div>
+          </form>
+        </div>
+
+        <!-- Mundos y Modos Tab -->
+        <div id="plaza-tab-modes" class="plaza-panel-view sc-fullscreen" hidden>
+          <div class="sc-header">
+            <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
+            <div class="sc-title-wrap">
+              <h2>🌍 MUNDOS REALES Y MODOS</h2>
+            </div>
+            <div class="sc-header-currencies"></div>
+          </div>
+          <div class="modes-layout">
+            <div class="modes-section">
+              <h3>Mapa del Mundo</h3>
+              <div id="world-cards" class="world-grid"></div>
+              <h3 style="margin-top: 14px">Modificador de Partida</h3>
+              <div id="modifier-cards" class="modifier-grid"></div>
+            </div>
+            <div class="modes-section">
+              <h3>Reglas de Sala contra Bots</h3>
+              <div class="settings-rows">
+                <div class="setting-row">
+                  <span>Modo de Juego</span>
+                  <div class="segmented" id="seg-gamemode">
+                    <button type="button" data-mode="gem_hunt" class="active">💎 Caza de Gemas</button>
+                    <button type="button" data-mode="showdown">☠️ Supervivencia</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <span>Nivel de Bots IA</span>
+                  <div class="segmented" id="seg-difficulty">
+                    <button type="button" data-diff="normal">Normal</button>
+                    <button type="button" data-diff="competitivo" class="active">Competitivo</button>
+                    <button type="button" data-diff="top1">Top 1 España</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <span>Duración de Partida</span>
+                  <div class="segmented" id="seg-duration">
+                    <button type="button" data-dur="120">2:00</button>
+                    <button type="button" data-dur="180">3:00</button>
+                    <button type="button" data-dur="240" class="active">4:00</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <span>Escuadrones Rivales (Bots)</span>
+                  <div class="segmented" id="seg-bots">
+                    <button type="button" data-bots="5">5 Bots</button>
+                    <button type="button" data-bots="9" class="active">9 Bots (10 total)</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <span>Balanceo avanzado (`globals.csv`)</span>
+                  <button id="btn-open-editor-from-modes" class="btn-secondary" type="button">⚙️ Abrir Editor de Balanceo</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="match-loading" role="status" hidden><span>Preparando la arena…</span></div>
+
+      <!-- ================= PRE-MATCH MODIFIER + STARTER PICK ================= -->
+      <section id="screen-prematch" class="screen-layer prematch-overlay" hidden>
+        <div class="prematch-card">
+          <div class="prematch-mod-banner">
+            <img id="prematch-mod-art" class="prematch-mod-art" src="/local-converted/ui/mod_doble_problema.png" alt="Modificador" draggable="false" />
+            <div>
+              <span class="mod-kicker" id="prematch-world-kicker">🌿 MUNDO VERDE · 10 ESCUADRONES</span>
+              <h2 id="prematch-mod-name">Doble Problema</h2>
+              <p id="prematch-mod-desc">Descripción del modificador</p>
+            </div>
+          </div>
+          <h3 class="prematch-prompt">¡ELIGE TU PRIMER HÉROE! <span class="key-hint">(Teclas 1, 2 o 3)</span></h3>
+          <div id="prematch-choices" class="chest-choices-row"></div>
+        </div>
+      </section>
+
+      <!-- ================= IN-MATCH HUD (1:1 SQUAD BUSTERS 1.0 LAYOUT) ================= -->
+      <section id="screen-hud" class="screen-layer hud-layer" hidden>
+        <!-- TOP-LEFT: Alive Count + Giant Ordinal Placement + Translucent Mini-Leaderboard -->
+        <div class="hud-top-left">
+          <div class="sb-rank-cluster">
+            <div class="sb-alive-badge" title="Escuadrones con vida">
+              <img class="ui-ico xs" src="/local-converted/ui/icon_defeated.png" alt="" />
+              <span id="hud-alive-count" class="num">10/10</span>
+            </div>
+            <div class="sb-rank-hero">
+              <strong id="hud-rank" class="sb-rank-ordinal rank-1 num">1º</strong>
+              <span id="hud-top5-pill" class="top5-pill">TOP 5 ✓</span>
+            </div>
+          </div>
+
+          <ol id="hud-leaderboard" class="sb-mini-lb" aria-label="Clasificación en vivo"></ol>
+          <div id="hud-killfeed" class="killfeed" aria-live="polite"></div>
+        </div>
+
+        <!-- TOP-CENTER: Clean Floating Supercell Countdown + ¡RECTA FINAL! Banner -->
+        <div class="hud-top-center">
+          <div class="sb-timer-float">
+            <img class="sb-timer-ico" src="/local-converted/ui/icon_timer.png" alt="" />
+            <span id="hud-timer" class="timer-val num">03:00</span>
+          </div>
+          <div id="hud-phase-alert" class="phase-alert" hidden>
+            <img class="ui-ico sm" src="/local-converted/ui/icon_gemmine.png" alt="" />
+            <span>¡RECTA FINAL! · ¡LA MINA SE ABRE!</span>
+          </div>
+          <div id="hud-boss-bar" class="sb-boss-bar" hidden>
+            <div class="sb-boss-header">
+              <strong id="hud-boss-name">👹 MEGA JEFE</strong>
+              <span id="hud-boss-hp-text" class="num">2500 / 2500</span>
+            </div>
+            <div class="sb-boss-track">
+              <div id="hud-boss-fill" class="sb-boss-fill" style="width: 100%"></div>
+            </div>
+          </div>
+          <div id="hud-countdown" class="countdown-banner" hidden>¡A LUCHAR!</div>
+        </div>
+
+        <!-- TOP-RIGHT: Gold Coins + Precio del Cofre + Compact Squad Gems/Units + Action Controls -->
+        <div class="hud-top-right">
+          <div class="sb-top-controls-row">
+            <button id="btn-hud-radar" class="hud-mini-icon-btn" type="button" title="Mostrar / Ocultar Radar (M)" aria-label="Mostrar u ocultar radar" aria-pressed="false">🗺️</button>
+            <button id="btn-hud-mute" class="hud-mini-icon-btn" type="button" title="Sonido" aria-label="Activar o silenciar sonido">🔊</button>
+            <button id="btn-hud-pause" class="hud-mini-icon-btn" type="button" title="Pausa (Esc)" aria-label="Pausar partida">⏸️</button>
+          </div>
+
+          <div class="sb-economy-stack">
+            <div class="sb-coin-counter" title="Tus Monedas">
+              <img class="sb-econ-ico" src="/local-converted/ui/icon_coin.png" alt="" />
+              <strong id="hud-coins" class="num">0</strong>
+            </div>
+
+            <div id="hud-chest-cost-pill" class="sb-chest-price-badge" title="Precio del siguiente cofre">
+              <img id="hud-chest-price-ico" class="sb-chest-price-ico" src="/local-converted/ui/icon_chest_common.png" alt="" />
+              <div class="sb-chest-price-copy">
+                <span class="sb-chest-price-label">Precio del cofre</span>
+                <strong id="hud-chest-cost-wrap" class="sb-chest-price-val">
+                  <img id="hud-chest-cost-coin" class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" />
+                  <span id="hud-chest-cost" class="num">3</span>
+                </strong>
+              </div>
+            </div>
+
+            <div class="sb-squad-mini-strip">
+              <span class="sb-mini-stat gems" title="Tus Gemas">
+                <img class="ui-ico xs" src="/local-converted/ui/icon_gem.png" alt="" />
+                <strong id="hud-gems" class="num">0</strong>
+              </span>
+              <span class="sb-mini-stat units" title="Unidades y Fusiones">
+                <strong id="hud-units" class="num">1</strong>
+                <small>★<span id="hud-fusions" class="num">0</span></small>
+              </span>
+              <span id="hud-key-pill" class="sb-mini-stat key" hidden title="Llave de Cofre Gratis">
+                <img class="ui-ico xs" src="/local-converted/ui/icon_key.png" alt="" />
+                <strong id="hud-keys" class="num">1</strong>
+              </span>
+            </div>
+          </div>
+
+          <div id="hud-minimap-wrap" class="minimap-wrap" hidden>
+            <canvas id="minimap-canvas" width="136" height="136"></canvas>
+          </div>
+        </div>
+
+        <!-- BOTTOM-LEFT: Official Battle Mod Square Art Card + Subtle Floating Joystick -->
+        <div class="hud-bottom-left">
+          <div class="sb-hud-mod-card" title="Modificador de Batalla activo">
+            <img id="hud-mod-art" class="sb-hud-mod-img" src="/local-converted/ui/mod_doble_problema.png" alt="" draggable="false" />
+            <span id="hud-mod-pill" class="sb-hud-mod-name">Doble Problema</span>
+          </div>
+          <div id="virtual-stick" class="vstick" aria-label="Joystick de movimiento">
+            <div id="virtual-knob" class="vstick-knob"></div>
+          </div>
+        </div>
+
+        <!-- BOTTOM-CENTER: Open Gameplay Space + Authentic 3-Card Supercell Chest Draft -->
+        <div class="hud-bottom-center">
+          <div id="hud-chest-picker" class="chest-picker" hidden>
+            <div class="chest-picker-title">
+              <div class="chest-picker-badge">
+                <img id="hud-chest-picker-ico" class="ui-ico md" src="/local-converted/ui/icon_chest_common.png" alt="" />
+                <span id="hud-chest-rarity-label">COFRE COMÚN</span>
+              </div>
+              <button id="btn-reroll-chest" class="reroll-btn" type="button">
+                <img class="ui-ico sm" src="/local-converted/ui/icon_reroll.png" alt="" />
+                <span>Cambiar (<span id="hud-rerolls-left" class="num">3</span>)</span>
+                <kbd>R</kbd>
+              </button>
+            </div>
+            <div id="hud-chest-choices" class="chest-choices-row"></div>
+          </div>
+        </div>
+
+        <!-- BOTTOM-RIGHT: Emote Button + Ergonomic Spell Slots + Giant Iconic Turbo Boot Button -->
+        <div class="hud-bottom-right">
+          <button id="btn-hud-emote" class="sb-emote-btn" type="button" title="Lanzar Emote (G)" aria-label="Lanzar emote">
+            <span>😎</span>
+            <kbd>G</kbd>
+          </button>
+          <div id="hud-spells" class="spell-slots"></div>
+          <button id="btn-turbo" class="turbo-btn" type="button" aria-label="Turbo (Espacio)">
+            <img class="turbo-boot-sprite" src="/local-converted/ui/icon_boot.png" alt="" draggable="false" />
+            <div class="turbo-boots-row" id="hud-boots-row"></div>
+            <strong>TURBO</strong>
+          </button>
+        </div>
+      </section>
+
+      <!-- ================= POST-MATCH RESULTS PODIUM ================= -->
+      <section id="screen-results" class="screen-layer results-overlay" hidden>
+        <div class="results-card">
+          <div class="results-hero">
+            <span id="res-rank-badge" class="res-rank-badge">#1</span>
+            <div>
+              <h2 id="res-title">¡VICTORIA CAMPEÓN!</h2>
+              <p id="res-subtitle">Has dominado la arena</p>
+            </div>
+          </div>
+
+          <div class="results-stats">
+            <div class="res-stat"><span><img class="ui-ico xs" src="/local-converted/ui/icon_gem.png" alt="" /> Gemas</span><strong id="res-gems" class="num">0</strong></div>
+            <div class="res-stat"><span><img class="ui-ico xs" src="/local-converted/ui/icon_defeated.png" alt="" /> Eliminados</span><strong id="res-kills" class="num">0</strong></div>
+            <div class="res-stat"><span><img class="ui-ico xs" src="/local-converted/ui/icon_star.png" alt="" /> Fusiones</span><strong id="res-fusions" class="num">0</strong></div>
+            <div class="res-stat"><span><img class="ui-ico xs" src="/local-converted/ui/icon_trophy.png" alt="" /> Trofeos</span><strong id="res-trophies" class="num">+0</strong></div>
+            <div class="res-stat"><span><img class="ui-ico xs" src="/local-converted/ui/icon_coin.png" alt="" /> Monedas</span><strong id="res-coins" class="num">+0</strong></div>
+          </div>
+
+          <!-- Interactive Pre-2.0 Tap-to-Open Baby Reward Chest (Exact Placement + Win Streak Taps + Multipliers) -->
+          <div id="res-chest-stage" class="res-chest-stage">
+            <div class="res-chest-meta-bar">
+              <span id="res-chest-breakdown" class="res-meta-chip">🏆 Puesto: 9 toques · 🔥 Racha: +1</span>
+              <span id="res-chest-mult-chip" class="res-meta-chip mult" hidden>✨ MULTIPLICADOR x2</span>
+            </div>
+            <button id="btn-tap-chest" class="res-chest-btn rar-common" type="button">
+              <div class="res-chest-head">
+                <span id="res-chest-rarity" class="res-chest-rarity">🔵 COFRE COMÚN · NORMAL</span>
+                <span id="res-chest-taps" class="res-chest-taps num">👆 TOQUES: 9</span>
+              </div>
+              <div class="res-chest-body">
+                <span id="res-chest-icon" class="res-chest-icon" aria-hidden="true">🎁</span>
+                <div class="res-chest-copy">
+                  <strong id="res-chest-title">¡TOCA PARA ABRIR EL COFRE DE RECOMPENSA!</strong>
+                  <small id="res-chest-hint">Cada toque mejora el tamaño (Grande / Súper Grande) o la rareza y suma más Bebés</small>
+                </div>
+              </div>
+            </button>
+            <div class="res-chest-extras">
+              <button id="btn-buy-extra-tap" class="btn-secondary small-btn" type="button" hidden>➕ +1 Toque Extra (<img class="ui-ico coin" src="/local-converted/ui/icon_coin.png" alt="monedas" draggable="false" /> 500)</button>
+              <button id="btn-save-streak" class="btn-play-primary compact" type="button" hidden>🔥 Salvar Racha (<img class="ui-ico coin" src="/local-converted/ui/icon_coin.png" alt="monedas" draggable="false" /> 1,000)</button>
+            </div>
+          </div>
+
+          <div class="results-table-wrap">
+            <ol id="res-leaderboard" class="res-leaderboard"></ol>
+          </div>
+
+          <div class="results-actions">
+            <button id="btn-play-again" class="btn-play-primary compact" type="button">⚔️ JUGAR OTRA VEZ</button>
+            <button id="btn-back-plaza" class="btn-secondary" type="button">🏰 VOLVER A LA PLAZA</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= NATIVE SETTINGS DIALOG ================= -->
+      <dialog id="dialog-settings" closedby="any" aria-labelledby="settings-title">
+        <div class="dialog-inner wide">
+          <div class="dialog-head-row">
+            <h1 id="settings-title">⚙️ AJUSTES DEL JUEGO</h1>
+            <button id="btn-close-settings" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+          </div>
+          <div class="settings-dialog-grid">
+            <label class="creator-field">
+              <span>Nombre de Jugador</span>
+              <input id="set-player-name" type="text" maxlength="18" value="ErChosky" />
+            </label>
+            <div class="setting-toggle-row">
+              <span>Gráficos en Alta Calidad (Sombras + HD)</span>
+              <input id="set-high-gfx" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <span>Mostrar barras de vida individuales en unidades</span>
+              <input id="set-unit-hp" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <span>Sonido y Efectos Web Audio</span>
+              <button id="btn-settings-mute" class="btn-secondary small-btn" type="button">🔊 Activado</button>
+            </div>
+            <div class="setting-toggle-row" style="font-size:0.78rem;color:#334155">
+              <span>🎮 Controles: <strong>WASD / Arrastrar</strong> Mover · <strong>Parar</strong> Atacar · <strong>Espacio</strong> Turbo · <strong>1/2/3</strong> Cofre · <strong>R</strong> Cambiar · <strong>E/Q</strong> Hechizo</span>
+            </div>
+          </div>
+          <div class="dialog-footer">
+            <button id="btn-settings-open-balance" class="btn-secondary" type="button">🎛️ Editor de Balanceo (globals.csv)</button>
+            <button id="btn-settings-save" class="btn-play-primary compact" type="button" autofocus>GUARDAR</button>
+          </div>
+        </div>
+      </dialog>
+
+      <!-- ================= NATIVE PAUSE DIALOG ================= -->
+      <dialog id="dialog-pause" aria-labelledby="pause-title">
+        <div class="dialog-inner">
+          <h1 id="pause-title">⏸️ PARTIDA EN PAUSA</h1>
+          <p class="dialog-sub">El combate se detiene mientras decides.</p>
+          <div class="dialog-stack">
+            <button id="btn-resume" class="btn-play-primary compact" type="button" autofocus>▶️ REANUDAR</button>
+            <button id="btn-pause-restart" class="btn-secondary" type="button">🔄 Reiniciar Partida</button>
+            <button id="btn-pause-editor" class="btn-secondary" type="button">🎛️ Editor de Balanceo</button>
+            <button id="btn-pause-quit" class="btn-danger" type="button">🚪 Salir a la Plaza</button>
+          </div>
+        </div>
+      </dialog>
+
+      <!-- ================= LIVE BALANCE EDITOR DIALOG ================= -->
+      <dialog id="dialog-balance" closedby="any" aria-labelledby="balance-title">
+        <div class="dialog-inner wide">
+          <div class="dialog-head-row">
+            <h1 id="balance-title">🎛️ EDITOR DE BALANCEO EN VIVO</h1>
+            <button id="btn-close-balance" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+          </div>
+          <p class="dialog-sub">Valores calibrados a <code>globals.csv</code>. Ajusta cualquier parámetro en vivo.</p>
+          <div id="balance-controls" class="balance-grid"></div>
+          <div class="dialog-footer">
+            <button id="btn-reset-balance" class="btn-secondary" type="button">Restaurar Originales</button>
+            <button id="btn-save-balance" class="btn-play-primary compact" type="button" autofocus>APLICAR</button>
+          </div>
+        </div>
+      </dialog>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
