@@ -23,6 +23,46 @@ export class Navigator {
     }
   }
 
+  private field(id: string, goal: number) {
+    const { width, height } = this.map;
+    let field = this.fields.get(id);
+    if (!field) this.fields.set(id, field = { goal: -1, steps: new Int16Array(width * height) });
+    if (field.goal !== goal) {
+      field.goal = goal;
+      this.flood(goal, field.steps);
+    }
+
+    return field;
+  }
+
+  /** Reuse one flood for all candidate dig sites. Distances are in orthogonal tiles. */
+  distancesFrom(x: number, z: number): Int16Array {
+    const { width, height } = this.map;
+    const { tx, ty } = worldToTile(x, z, width, height);
+    return this.field('dig', ty * width + tx).steps;
+  }
+
+  /** North-up path for the map. Only generated when the player's tile or destination changes. */
+  route(x: number, z: number, target: { x: number; z: number }): { x: number; z: number }[] {
+    const { width, height } = this.map;
+    const from = worldToTile(x, z, width, height);
+    const to = worldToTile(target.x, target.z, width, height);
+    if (!this.inside(from.tx, from.ty) || !this.inside(to.tx, to.ty)) return [];
+    const goal = to.ty * width + to.tx;
+    const steps = this.field('guide', goal).steps;
+    let cell = from.ty * width + from.tx;
+    if (steps[cell] === UNREACHED) return [];
+    const points = [];
+    while (cell !== goal) {
+      const next = this.downhill(cell, steps);
+      if (next === cell) return [];
+      cell = next;
+      points.push(tileToWorld(cell % width, Math.floor(cell / width), width, height));
+    }
+    points.push(target);
+    return points;
+  }
+
   /** Direction (unit length) that leads from a point towards a goal, or null when no way exists. */
   direction(id: string, x: number, z: number, goalX: number, goalZ: number): { x: number; z: number } | null {
     const dx = goalX - x;
@@ -36,12 +76,7 @@ export class Navigator {
     const to = worldToTile(goalX, goalZ, width, height);
     if (!this.inside(from.tx, from.ty) || !this.inside(to.tx, to.ty)) return null;
     const goal = to.ty * width + to.tx;
-    let field = this.fields.get(id);
-    if (!field) this.fields.set(id, field = { goal: -1, steps: new Int16Array(width * height) });
-    if (field.goal !== goal) {
-      field.goal = goal;
-      this.flood(goal, field.steps);
-    }
+    const field = this.field(id, goal);
 
     let cell = from.ty * width + from.tx;
     if (field.steps[cell] === UNREACHED) return null;
@@ -103,6 +138,15 @@ export class Navigator {
           bestDist = d;
           best = p;
         }
+      }
+    }
+    if (!Number.isFinite(bestDist)) {
+      // An off-map knockback or a large decorative island can exceed the local search.
+      for (let i = 0; i < this.open.length; i++) {
+        if (!this.open[i]) continue;
+        const p = tileToWorld(i % width, Math.floor(i / width), width, height);
+        const d = Math.hypot(p.x - x, p.z - z);
+        if (d < bestDist) { bestDist = d; best = p; }
       }
     }
     return best;

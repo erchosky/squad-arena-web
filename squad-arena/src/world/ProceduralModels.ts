@@ -15,7 +15,7 @@ export type MonsterKind =
   | 'bowler'
   | 'minipekka'
   | 'hatchling';
-export type LootKind = 'coin' | 'gem' | 'boot' | 'heart' | 'spell' | 'key';
+export type LootKind = import('../game/Feast').Food | 'stick' | 'coin' | 'gem' | 'boot' | 'heart' | 'spell' | 'key' | 'fusionKey';
 
 const matCache = new Map<string, THREE.MeshToonMaterial>();
 const basicMatCache = new Map<string, THREE.MeshBasicMaterial>();
@@ -133,6 +133,8 @@ export function useShowcaseShadow(root: THREE.Object3D): void {
 }
 
 const GEO_SHADOW = new THREE.PlaneGeometry(1.65, 1.65);
+/** The soft disc under every hero, so a match can draw all of them in one call. */
+export const CONTACT_SHADOW = { geometry: GEO_SHADOW, material: SOFT_SHADOW_MAT };
 const GEO_BODY = new THREE.CapsuleGeometry(0.36, 0.28, 6, 12);
 const GEO_HEAD = new THREE.SphereGeometry(0.46, 16, 14);
 const GEO_EYE_WHITE = new THREE.SphereGeometry(0.11, 8, 8);
@@ -171,7 +173,7 @@ export interface UnitVisualRefs {
   setAnimState?: (state: AnimKind, timeScale?: number) => void;
 }
 
-export function createHeroMesh(hero: HeroDefinition, isFused: boolean): UnitVisualRefs {
+export function createHeroMesh(hero: HeroDefinition, isFused: boolean, outfit?: string): UnitVisualRefs {
   const v = hero.visuals;
   const group = new UnitGroup();
   let mixer: THREE.AnimationMixer | undefined;
@@ -187,10 +189,12 @@ export function createHeroMesh(hero: HeroDefinition, isFused: boolean): UnitVisu
   const baseScale = v.scale * (isFused ? 1.52 : 1.12);
 
   // Try REAL converted Squad Busters 3D GLB model + REAL skeletal animations!
-  const alias = isFused && hero.fusedModelAlias && AssetLibrary.has(hero.fusedModelAlias)
+  const alias = outfit && AssetLibrary.has(outfit) ? outfit
+    : isFused && hero.fusedModelAlias && AssetLibrary.has(hero.fusedModelAlias)
     ? hero.fusedModelAlias
     : hero.modelAlias;
   const targetHeight = (isFused ? 2.65 : 1.82) * v.scale;
+  group.userData.modelAlias = alias;
   const glb = AssetLibrary.instantiate(alias, targetHeight);
   if (glb) {
     const shadow = new THREE.Mesh(GEO_SHADOW, SOFT_SHADOW_MAT);
@@ -198,6 +202,7 @@ export function createHeroMesh(hero: HeroDefinition, isFused: boolean): UnitVisu
     shadow.position.y = 0.04;
     shadow.scale.setScalar(baseScale * 1.15);
     group.add(shadow);
+    group.userData.contactShadow = shadow;
 
     const bodyPivot = new THREE.Group();
     bodyPivot.add(glb.root);
@@ -282,6 +287,7 @@ export function createHeroMesh(hero: HeroDefinition, isFused: boolean): UnitVisu
   shadow.position.y = 0.04;
   shadow.scale.setScalar(baseScale);
   group.add(shadow);
+  group.userData.contactShadow = shadow;
 
   const bodyPivot = new THREE.Group();
   bodyPivot.scale.setScalar(baseScale);
@@ -625,12 +631,12 @@ export function createHeroMesh(hero: HeroDefinition, isFused: boolean): UnitVisu
   };
 }
 
-export function createMonsterMesh(kind: MonsterKind, overrideAlias?: string): THREE.Group {
+export function createMonsterMesh(kind: MonsterKind, overrideAlias?: string, animatedBody?: THREE.Group): THREE.Group {
   const group = new THREE.Group();
 
   const aliasMap: Record<MonsterKind, { alias: string; h: number }> = {
     crate: { alias: 'crate', h: 1.65 },
-    slime: { alias: 'skeleton', h: 1.7 },
+    slime: { alias: 'monster_guard', h: 2.05 },
     skeleton: { alias: 'skeleton', h: 1.9 },
     bowler: { alias: 'monster_bowler', h: 2.35 },
     minipekka: { alias: 'monster_minipekka', h: 2.05 },
@@ -638,10 +644,10 @@ export function createMonsterMesh(kind: MonsterKind, overrideAlias?: string): TH
     golem: { alias: 'golem', h: 2.9 },
     boss: { alias: overrideAlias ?? 'boss', h: 4.5 },
     pinata: { alias: 'pinata', h: 2.6 },
-    loot_goblin: { alias: 'goblin', h: 1.85 },
+    loot_goblin: { alias: 'monster_sneakygoblin', h: 1.85 },
   };
   const spec = aliasMap[kind];
-  const glb = staticModel(spec.alias, spec.h) ?? (overrideAlias ? staticModel('boss', spec.h) : null);
+  const glb = animatedBody ?? staticModel(spec.alias, spec.h) ?? (overrideAlias ? staticModel('boss', spec.h) : null);
   if (glb) {
     const shR = kind === 'boss' ? 2.8 : kind === 'golem' ? 2.0 : 1.35;
     const shadow = new THREE.Mesh(GEO_SHADOW, SOFT_SHADOW_MAT);
@@ -781,11 +787,9 @@ export function createMonsterMesh(kind: MonsterKind, overrideAlias?: string): TH
   return group;
 }
 
-export function createChestMesh(rarity: HeroRarity): {
+export function createChestMesh(rarity: HeroRarity, world: import('./SceneMapLoader').WorldThemeId): {
   group: THREE.Group;
-  lid: THREE.Mesh;
   glowRing: THREE.Mesh;
-  bodyMesh: THREE.Mesh;
 } {
   const colors: Record<HeroRarity, { body: string; lid: string; ring: string }> = {
     common: { body: '#2563eb', lid: '#38bdf8', ring: '#38bdf8' },
@@ -795,21 +799,31 @@ export function createChestMesh(rarity: HeroRarity): {
   const pal = colors[rarity];
   const group = new THREE.Group();
 
-  // Authentic Squad Busters 1.0 Square Carved Stone Chest Pedestal!
-  const pedBase = new THREE.Mesh(GEO_PED_BASE, CHEST_PEDESTAL_TRIM_MAT);
-  pedBase.position.y = 0.11;
-  pedBase.receiveShadow = true;
-  pedBase.castShadow = true;
-  group.add(pedBase);
+  const platform = AssetLibrary.combatModel(`pedestal_${world}_${rarity}`)?.clone();
+  if (platform) {
+    // The pack uses Z up. Align the top face with the resting and opening rigs.
+    platform.rotation.x = -Math.PI / 2;
+    platform.scale.setScalar(3.9);
+    platform.geometry.computeBoundingBox();
+    platform.position.y = .28 - platform.geometry.boundingBox!.max.z * platform.scale.z;
+    platform.receiveShadow = true;
+    group.add(platform);
+  } else {
+    const pedBase = new THREE.Mesh(GEO_PED_BASE, CHEST_PEDESTAL_TRIM_MAT);
+    pedBase.position.y = 0.11;
+    pedBase.receiveShadow = true;
+    pedBase.castShadow = true;
+    group.add(pedBase);
 
-  const pedTop = new THREE.Mesh(GEO_PED_TOP, CHEST_PEDESTAL_STONE_MAT);
-  pedTop.position.y = 0.24;
-  pedTop.receiveShadow = true;
-  group.add(pedTop);
+    const pedTop = new THREE.Mesh(GEO_PED_TOP, CHEST_PEDESTAL_STONE_MAT);
+    pedTop.position.y = 0.24;
+    pedTop.receiveShadow = true;
+    group.add(pedTop);
 
-  const pedInlay = new THREE.Mesh(GEO_PED_INLAY, basicMat(pal.ring, 0.42));
-  pedInlay.position.y = 0.285;
-  group.add(pedInlay);
+    const pedInlay = new THREE.Mesh(GEO_PED_INLAY, basicMat(pal.ring, 0.42));
+    pedInlay.position.y = 0.285;
+    group.add(pedInlay);
+  }
 
   const glowRing = new THREE.Mesh(
     GEO_PED_RING,
@@ -821,13 +835,10 @@ export function createChestMesh(rarity: HeroRarity): {
 
   const glb = staticModel(`chest_${rarity}`, 2.1);
   if (glb) {
+    glb.name = 'chest-body';
     glb.position.y = 0.28;
     group.add(glb);
-    // Dummy hidden lid/body references for animation compatibility
-    const dummy = new THREE.Mesh();
-    dummy.visible = false;
-    group.add(dummy);
-    return { group, lid: dummy, glowRing, bodyMesh: dummy };
+    return { group, glowRing };
   }
 
   const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.05, 1.35), toonMat(pal.body));
@@ -857,7 +868,7 @@ export function createChestMesh(rarity: HeroRarity): {
   lock.position.set(0, 0.95, 0.74);
   group.add(lock);
 
-  return { group, lid, glowRing, bodyMesh };
+  return { group, glowRing };
 }
 
 export function createTreeMesh(
@@ -912,9 +923,9 @@ export function createTreeMesh(
 
 /** Geometry, material and resting transform of every piece of a pickup, ready for instancing. */
 export function lootParts(
-  kind: LootKind, color?: string,
+  kind: LootKind, color?: string, spellId?: string,
 ): { geometry: THREE.BufferGeometry; material: THREE.Material; base: THREE.Matrix4 }[] {
-  const source = createLootMesh(kind, color);
+  const source = createLootMesh(kind, color, spellId);
   source.updateMatrixWorld(true);
   const parts: { geometry: THREE.BufferGeometry; material: THREE.Material; base: THREE.Matrix4 }[] = [];
   source.traverse((o) => {
@@ -924,7 +935,23 @@ export function lootParts(
   return parts;
 }
 
-export function createLootMesh(kind: LootKind, colorOverride?: string): THREE.Object3D {
+export function createLootMesh(kind: LootKind, colorOverride?: string, spellId?: string): THREE.Object3D {
+  if (kind === 'stick') {
+    const stick = staticModel('rainbow_stick', 1.65);
+    if (stick) {
+      stick.rotation.z = -.55;
+      return stick;
+    }
+  }
+  const name = kind === 'spell' ? (spellId === 'fuego' ? 'wizard_fireball' : 'spell_' + spellId) : kind;
+  const original = AssetLibrary.combatModel(name);
+  if (original) {
+    const model = original.clone();
+    model.rotation.x = spellId === 'fuego' ? Math.PI : -Math.PI / 2;
+    model.scale.setScalar(kind === 'spell' ? 1.55 : kind === 'fusionKey' ? 1.65 : kind === 'heart' ? 1.12 : 1.35);
+    model.castShadow = true;
+    return model;
+  }
   if (kind === 'boot') {
     const glb = staticModel('golden_boot', 1.05);
     if (glb) {
@@ -943,7 +970,7 @@ export function createLootMesh(kind: LootKind, colorOverride?: string): THREE.Ob
   }
   if (kind === 'coin') return coinMesh();
   if (kind === 'gem') return gemMesh();
-  if (kind === 'key') return keyMesh();
+  if (kind === 'key' || kind === 'fusionKey') return keyMesh();
   if (kind === 'heart') return heartMesh();
   const spellColor = colorOverride ?? '#c084fc';
   return potionMesh(spellColor);

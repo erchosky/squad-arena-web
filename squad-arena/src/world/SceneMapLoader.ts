@@ -1,7 +1,8 @@
-import { instanceInCells, placeProps, plantPatches, staticModel } from './StaticModels';
+import { ArenaTraps, trapInfo, trapKind, type TrapKind } from './ArenaTraps';
+import { cliffGeometry, instanceInCells, placeProps, plantPatches, staticModel } from './StaticModels';
 import * as THREE from 'three';
-import { paintPath, paintPlaza, paintSurface } from './TerrainArt';
-import { animateWater, waterMask } from './Ambient';
+import { paintMine, paintPath, paintPlaza, paintSurface } from './TerrainArt';
+import { animateWater, stormRing, waterMask } from './Ambient';
 import { AssetLibrary } from './AssetLibrary';
 
 export type WorldThemeId =
@@ -143,13 +144,31 @@ export const WORLD_THEME_BY_ID: Record<WorldThemeId, WorldThemeMeta> = Object.fr
 
 export const TILE_SIZE = 2.0;
 
+export type ArenaLayout = '1' | '2' | '3' | 'showdown';
+
+export function availableLayouts(world: WorldThemeId): ArenaLayout[] {
+  return world === 'spooky' ? ['1', '2', 'showdown'] : ['1', '2', '3', 'showdown'];
+}
+
+export function layoutName(layout: ArenaLayout): string {
+  return layout === 'showdown' ? 'Cerco' : 'Mapa ' + layout;
+}
+
+function sceneFor(theme: WorldThemeMeta, layout: ArenaLayout): string {
+  return layout === '1' ? theme.sceneFile : `world_${theme.id}_${layout === 'showdown' ? 'showdown_1' : layout}.json`;
+}
+
 export interface ParsedWorldMap {
+  layout: ArenaLayout;
+  source: string | null;
   theme: WorldThemeMeta;
   width: number;
   height: number;
   worldSize: number;
   // Walkability grid (true = squad can walk here)
   walkable: boolean[][];
+  waterGrid: boolean[][];
+  pathGrid: boolean[][];
   // Tall grass grid (true = Jinete gets 3x turbo regen + speed!)
   tallGrass: boolean[][];
   // Key world coordinates converted to centered Three.js (x, z)
@@ -162,6 +181,10 @@ export interface ParsedWorldMap {
   playerSpawns: { x: number; z: number }[];
   // Rendered 3D static geometry group
   group: THREE.Group;
+  mineModel: THREE.Group | null;
+  mineMixer: THREE.AnimationMixer | null;
+  traps: ArenaTraps | null;
+  trapGrid: boolean[][];
   gemMineCrystal: THREE.Mesh;
   /** Resting height of the beacon crystal (above the real mine model or on the fallback plinth). */
   gemMineCrystalY: number;
@@ -272,25 +295,93 @@ function createProceduralFallbackLevel(): RawSceneLevel {
   return { width: W, height: H, tilesL, data_terrain, data_paths, data_objects, data_zones };
 }
 
-export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMap> {
+// Shared by the small selection previews and the playable level. Paint the actual decks,
+// including the parts that cover tiles on either side of the bridge anchor.
+function classify(raw: RawSceneLevel) {
+  const { width, height, tilesL } = raw;
+  const grid = () => Array.from({ length: height }, (): boolean[] => Array(width).fill(false));
+  const waterGrid = grid(), pathGrid = grid(), walkable = grid();
+  const trapGrid = grid();
+  let hazard: TrapKind | null = null;
+  const bridges: number[] = [];
+  let mine = Math.floor(height / 2) * width + Math.floor(width / 2);
+  tilesL.forEach((v, i) => {
+    const x = i % width, y = Math.floor(i / width);
+    const terrain = raw.data_terrain[(v & 15) - 1] ?? '';
+    const obj = raw.data_objects[((v >> 12) & 255) - 1] ?? '';
+    const elevation = (v >> 9) & 7;
+    const water = elevation <= 1 || (/water|ocean|river/i.test(terrain) && !/floor|cliff/i.test(terrain));
+    waterGrid[y][x] = water;
+    pathGrid[y][x] = !water && !!raw.data_paths[((v >> 4) & 3) - 1];
+    walkable[y][x] = !water && elevation === 2;
+    const kind = trapKind(obj);
+    if (kind) { hazard = kind; trapGrid[y][x] = true; }
+    if (/bridge/i.test(obj)) bridges.push(i);
+    if (/mine slot/i.test(obj)) mine = i;
+  });
+  for (const i of bridges) {
+    const bx = i % width, by = Math.floor(i / width);
+    for (let y = by - 1; y <= by + 1; y++) {
+      for (let x = bx - 1; x <= bx + 1; x++) {
+        if (waterGrid[y]?.[x]) walkable[y][x] = true;
+      }
+    }
+  }
+
+  // Some original islands are scenery. Only cells with a path to the mine can host
+  // a spawn, a monster or a drop. Match the four-way flood used by Navigator.
+  const connected = grid();
+  const queue = [mine];
+  for (let n = 0; n < queue.length; n++) {
+    const i = queue[n], x = i % width, y = Math.floor(i / width);
+    if (x <= 0 || y <= 0 || x >= width - 1 || y >= height - 1 || connected[y][x] || !walkable[y][x]) continue;
+    connected[y][x] = true;
+    queue.push(i - 1, i + 1, i - width, i + width);
+  }
+  return { waterGrid, pathGrid, walkable: connected, mine, trapGrid, hazard: hazard as TrapKind | null };
+}
+
+export async function paintArenaPreview(canvas: HTMLCanvasElement, world: WorldThemeId, layout: ArenaLayout): Promise<void> {
+  const theme = WORLD_THEME_BY_ID[world];
+  const raw = await fetchSceneLevel(sceneFor(theme, layout));
+  if (!raw || !canvas.isConnected) return;
+  const { waterGrid, pathGrid, walkable, mine, trapGrid, hazard } = classify(raw);
+  const ctx = canvas.getContext('2d')!;
+  const cell = canvas.width / raw.width;
+  for (let y = 0; y < raw.height; y++) {
+    for (let x = 0; x < raw.width; x++) {
+      ctx.fillStyle = waterGrid[y][x] ? walkable[y][x] ? '#ffe994' : theme.waterColor :
+        !walkable[y][x] ? theme.darkCliffColor : trapGrid[y][x] && hazard ? trapInfo[hazard].color : pathGrid[y][x] ? theme.dirtColor : theme.grassColors[0];
+      ctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+  ctx.save();
+  ctx.translate((mine % raw.width + .5) * cell, (Math.floor(mine / raw.width) + .5) * cell);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = '#42ffdd';
+  ctx.strokeStyle = '#172047';
+  ctx.lineWidth = 4;
+  ctx.fillRect(-10,-10,20,20);
+  ctx.strokeRect(-10,-10,20,20);
+  ctx.restore();
+}
+
+export async function loadWorldMap(themeId: WorldThemeId, layout: ArenaLayout = '1'): Promise<ParsedWorldMap> {
   const theme = WORLD_THEME_BY_ID[themeId] ?? WORLD_THEMES[0];
-  await AssetLibrary.preloadWorldProps(theme.id);
-  const raw = (await fetchSceneLevel(theme.sceneFile)) ?? createProceduralFallbackLevel();
+  const sceneFile = sceneFor(theme, layout);
+  const [level] = await Promise.all([fetchSceneLevel(sceneFile), AssetLibrary.preloadWorldProps(theme.id), AssetLibrary.load('gemmine'), AssetLibrary.load('combat')]);
+  const raw = level ?? createProceduralFallbackLevel();
   const W = raw.width;
   const H = raw.height;
-  const isWaterName = (s: string) => /water|lava_water|ocean|river/i.test(s) && !/floor|cliff/i.test(s);
-
-  const walkable: boolean[][] = Array.from({ length: H }, () => Array(W).fill(true));
+  const { waterGrid, pathGrid, walkable, mine, trapGrid, hazard } = classify(raw);
   const tallGrass: boolean[][] = Array.from({ length: H }, () => Array(W).fill(false));
-
-  let minePos = { x: 0, z: 0 };
-  const chestSlots: { x: number; z: number; isInner: boolean }[] = [];
-  const treeSlots: { x: number; z: number }[] = [];
-  const crateSlots: { x: number; z: number }[] = [];
-  const outerSpawns: { x: number; z: number }[] = [];
-  const innerSpawns: { x: number; z: number }[] = [];
-
-  // High-res 2048x2048 Supercell hand-painted ground texture built from the real 64x64 scene JSON!
+  const minePos = tileToWorld(mine % W, Math.floor(mine / W), W, H);
+  const chestSlots: ParsedWorldMap['chestSlots'] = [];
+  const treeSlots: ParsedWorldMap['treeSlots'] = [];
+  const crateSlots: ParsedWorldMap['crateSlots'] = [];
+  const outerSpawns: ParsedWorldMap['outerSpawns'] = [];
+  const innerSpawns: ParsedWorldMap['innerSpawns'] = [];
+  const plates: { x: number; z: number }[] = [];
   const texSize = 2048;
   const pxPerTile = texSize / W;
   const canvas = document.createElement('canvas');
@@ -298,25 +389,8 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   canvas.height = texSize;
   const ctx = canvas.getContext('2d')!;
 
-  // Pre-classify tiles so we can auto-tile rounded dirt paths and crisp water shorelines
-  const waterGrid: boolean[][] = Array.from({ length: H }, () => Array(W).fill(false));
-  const pathGrid: boolean[][] = Array.from({ length: H }, () => Array(W).fill(false));
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const v = raw.tilesL[y * W + x];
-      const terrainIdx = v & 0xf;
-      const pathIdx = (v >> 4) & 0x3;
-      const elevation = (v >> 9) & 0x7;
-      const terrainName = terrainIdx >= 1 && terrainIdx <= raw.data_terrain.length ? raw.data_terrain[terrainIdx - 1] : '';
-      const pathName = pathIdx >= 1 && pathIdx <= raw.data_paths.length ? raw.data_paths[pathIdx - 1] : '';
-      const isW = isWaterName(terrainName) || elevation <= 1;
-      waterGrid[y][x] = isW;
-      pathGrid[y][x] = !isW && Boolean(pathName);
-    }
-  }
-
   // Collect instanced 3D props from the exact map tiles
-  const cliffTransforms: { x: number; y: number; z: number; sx: number; sy: number; sz: number; dark: boolean }[] = [];
+  const cliffTransforms: { x: number; z: number; sx: number; sy: number; sz: number; dark: boolean }[] = [];
   const bridgeTransforms: { x: number; z: number; rot: number }[] = [];
   const bushTransforms: { x: number; z: number }[] = [];
   const houseTransforms: { x: number; z: number; rot: number }[] = [];
@@ -347,17 +421,11 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       ctx.fillStyle = isWater ? theme.waterColor : theme.grassColors[0];
       ctx.fillRect(px, py, pxPerTile + 0.75, pxPerTile + 0.75);
 
-      // Walkability rules: water and cliffs block movement UNLESS a bridge spans over water!
-      if ((isWater && !isBridge) || isCliff) {
-        walkable[y][x] = false;
-      }
-
       // Build raised 3D cliffs for cliff tiles
       if (isCliff) {
         const h = elevation >= 4 ? 2.8 : 1.7;
         cliffTransforms.push({
           x: pos.x,
-          y: h / 2,
           z: pos.z,
           sx: TILE_SIZE * 1.02,
           sy: h,
@@ -369,12 +437,12 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       if (isBridge) bridgeTransforms.push({ x: pos.x, z: pos.z, rot: objRot });
 
       // Key interactive gameplay objects from the real map!
-      if (/mine slot/i.test(objName)) {
-        minePos = pos;
-      } else if (/chest slot/i.test(objName)) {
+      if (trapGrid[y][x] && walkable[y][x]) {
+        plates.push(pos);
+      } else if (/chest slot/i.test(objName) && walkable[y][x]) {
         const distC = Math.hypot(pos.x, pos.z);
         chestSlots.push({ x: pos.x, z: pos.z, isInner: distC < 24 });
-      } else if (/deco grass 4|bush/i.test(objName) && walkable[y][x]) {
+      } else if (/deco grass 4$|snowpeak deco grass 10$|spooky deco grass 1$|beach deco grass 21$|bush/i.test(objName) && walkable[y][x]) {
         tallGrass[y][x] = true;
         bushTransforms.push({ x: pos.x, z: pos.z });
       } else if (/pine|tree/i.test(objName)) {
@@ -400,15 +468,6 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
     }
   }
 
-  // Resolve decks after all tiles. Later rows used to overwrite half of each bridge.
-  for (const bridge of bridgeTransforms) {
-    const { tx, ty } = worldToTile(bridge.x, bridge.z, W, H);
-    for (let y = ty-1; y <= ty+1; y++) {
-      for (let x = tx-1; x <= tx+1; x++) {
-        if (waterGrid[y]?.[x] && x > 0 && y > 0 && x < W-1 && y < H-1) walkable[y][x] = true;
-      }
-    }
-  }
   // Compute clean walkable spawn points (10 outer ring spawns for the 10 squads + crates + monster camps)
   const playerSpawns: { x: number; z: number }[] = [];
   const totalSquads = 10;
@@ -423,7 +482,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       let ok = true;
       for (let dy = -1; dy <= 1 && ok; dy++) {
         for (let dx = -1; dx <= 1 && ok; dx++) {
-          if (ty + dy < 2 || tx + dx < 2 || ty + dy >= H - 2 || tx + dx >= W - 2 || !walkable[ty + dy][tx + dx]) {
+          if (ty + dy < 2 || tx + dx < 2 || ty + dy >= H - 2 || tx + dx >= W - 2 || !walkable[ty + dy][tx + dx] || trapGrid[ty + dy][tx + dx]) {
             ok = false;
           }
         }
@@ -438,7 +497,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       let best = Infinity;
       for (let y = 1; y < H-1; y++) {
         for (let x = 1; x < W-1; x++) {
-          if (!walkable[y][x]) continue;
+          if (!walkable[y][x] || trapGrid[y][x]) continue;
           const pos = tileToWorld(x, y, W, H);
           const distance = Math.hypot(pos.x - Math.cos(angle)*40, pos.z - Math.sin(angle)*40);
           if (distance < best) { found = pos; best = distance; }
@@ -529,29 +588,12 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   // Pass 3: Bright carved stone Royal Inner Plaza ring around the Gem Mine
   const mpx = (minePos.x / TILE_SIZE + W / 2) * pxPerTile;
   const mpy = (minePos.z / TILE_SIZE + H / 2) * pxPerTile;
-  ctx.save();
-  ctx.fillStyle = 'rgba(30, 41, 59, 0.25)';
-  ctx.beginPath();
-  ctx.arc(mpx, mpy, pxPerTile * 4.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#e2e8f0';
-  ctx.beginPath();
-  ctx.arc(mpx, mpy, pxPerTile * 3.85, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 10;
-  ctx.stroke();
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(mpx, mpy, pxPerTile * 2.55, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
+  paintMine(ctx, mpx, mpy, pxPerTile);
 
   // Collect walkable outer/inner monster & crate spots
   for (let y = 6; y < H - 6; y += 3) {
     for (let x = 6; x < W - 6; x += 3) {
-      if (!walkable[y][x] || tallGrass[y][x]) continue;
+      if (!walkable[y][x] || tallGrass[y][x] || trapGrid[y][x]) continue;
       const pos = tileToWorld(x, y, W, H);
       const d = Math.hypot(pos.x - minePos.x, pos.z - minePos.z);
       if (d > 8 && d < 22) innerSpawns.push(pos);
@@ -569,7 +611,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
     const clearPatch = (cx: number, cy: number) => {
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
-          if (!walkable[cy + dy][cx + dx] || tallGrass[cy + dy][cx + dx]) return false;
+          if (!walkable[cy + dy][cx + dx] || tallGrass[cy + dy][cx + dx] || trapGrid[cy + dy][cx + dx]) return false;
         }
       }
       return true;
@@ -621,35 +663,22 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   // Rounded stylized terraced Cliffs (chamfered/organic cartoon rocks instead of harsh square boxes!)
   const dummy = new THREE.Object3D();
   if (cliffTransforms.length > 0) {
-    const cliffGeo = new THREE.CylinderGeometry(0.66, 0.74, 1, 8);
-    const capGeo = new THREE.CylinderGeometry(0.7, 0.72, 0.32, 8);
-    const lightCliffs = cliffTransforms.filter((c) => !c.dark);
-    const darkCliffs = cliffTransforms.filter((c) => c.dark);
-
-    const addCliffBatch = (list: typeof cliffTransforms, color: string) => {
-      if (list.length === 0) return;
+    for (const dark of [false, true]) {
       const rocks: THREE.Matrix4[] = [];
-      const caps: THREE.Matrix4[] = [];
-      for (const c of list) {
-        dummy.position.set(c.x, c.y * 0.85, c.z);
+      for (const c of cliffTransforms) {
+        if (c.dark !== dark) continue;
+        dummy.position.set(c.x, 0, c.z);
         dummy.rotation.set(0, Math.PI / 8, 0);
-        dummy.scale.set(c.sx, c.sy * 0.85, c.sz);
+        dummy.scale.set(c.sx, c.sy * .85 + .28, c.sz);
         dummy.updateMatrix();
         rocks.push(dummy.matrix.clone());
-
-        dummy.position.set(c.x, c.sy * 0.85 + 0.12, c.z);
-        dummy.scale.set(c.sx * 1.02, 1, c.sz * 1.02);
-        dummy.updateMatrix();
-        caps.push(dummy.matrix.clone());
       }
-      instanceInCells(group, cliffGeo, new THREE.MeshStandardMaterial({ color, roughness: 0.85 }), rocks,
-        { cell: 22, castShadow: true });
-      instanceInCells(group, capGeo, new THREE.MeshStandardMaterial({ color: theme.grassColors[0], roughness: 0.78 }), caps,
-        { cell: 22 });
-    };
-
-    addCliffBatch(lightCliffs, theme.cliffColor);
-    addCliffBatch(darkCliffs, theme.darkCliffColor);
+      if (!rocks.length) continue;
+      const color = dark ? theme.darkCliffColor : theme.cliffColor;
+      const geo = cliffGeometry(color, theme.grassColors[0]);
+      const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .82 });
+      instanceInCells(group, geo, material, rocks, { cell: 18, castShadow: true });
+    }
   }
 
   // World-specific REAL converted 3D props for ALL 6 worlds!
@@ -709,6 +738,8 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
     },
   };
   const wp = worldPropMap[theme.id];
+  const traps = hazard && plates.length ? new ArenaTraps(hazard, plates) : null;
+  if (traps) group.add(traps.group);
 
   // REAL World Bridges (all 6 worlds!)
   if (bridgeTransforms.length > 0) {
@@ -879,7 +910,9 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   const mineGroup = new THREE.Group();
   mineGroup.position.set(minePos.x, 0, minePos.z);
 
-  const realMine = staticModel('gemmine', 4.6);
+  const mineRig = AssetLibrary.instantiate('gemmine', 4.6);
+  const realMine = mineRig?.root ?? null;
+  const mineMixer = mineRig && new THREE.AnimationMixer(mineRig.clonedScene);
   let gemMineCrystal: THREE.Mesh;
   if (realMine) {
     mineGroup.add(realMine);
@@ -889,7 +922,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       new THREE.MeshStandardMaterial({
         color: '#10b981',
         emissive: '#34d399',
-        emissiveIntensity: 0.9,
+        emissiveIntensity: 0.26,
         roughness: 0.14,
         metalness: 0.25,
       }),
@@ -920,7 +953,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
       new THREE.MeshStandardMaterial({
         color: '#10b981',
         emissive: '#34d399',
-        emissiveIntensity: 0.85,
+        emissiveIntensity: 0.26,
         roughness: 0.14,
         metalness: 0.25,
       }),
@@ -946,38 +979,9 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   mineGroup.add(gemMineHalo);
   group.add(mineGroup);
 
-  // Closing Storm Vines ring!
-  const vineWall = new THREE.Mesh(
-    new THREE.RingGeometry(58, 80, 64),
-    new THREE.MeshBasicMaterial({
-      color: '#7e22ce',
-      transparent: true,
-      opacity: 0.48,
-      side: THREE.DoubleSide, forceSinglePass: true,
-      depthWrite: false,
-    }),
-  );
-  vineWall.rotation.x = -Math.PI / 2;
-  vineWall.position.set(minePos.x, 0.22, minePos.z);
+  const { vineWall, setVineRadius } = stormRing(worldSize);
+  vineWall.position.set(minePos.x, 0.1, minePos.z);
   group.add(vineWall);
-
-  // PERF: move the inner ring vertices in place instead of allocating a new RingGeometry every frame.
-  // RingGeometry(…, thetaSegments=64, phiSegments=1) stores the inner ring first (65 verts), then the outer.
-  vineWall.geometry.dispose();
-  vineWall.geometry = new THREE.RingGeometry(58, worldSize, 64, 1);
-  const vinePos = vineWall.geometry.attributes.position as THREE.BufferAttribute;
-  let lastVineR = -1;
-  const setVineRadius = (radius: number) => {
-    const safeR = Math.max(9, radius);
-    if (Math.abs(safeR - lastVineR) < 0.01) return;
-    lastVineR = safeR;
-    for (let i = 0; i <= 64; i++) {
-      const a = (i / 64) * Math.PI * 2;
-      vinePos.setXY(i, Math.cos(a) * safeR, Math.sin(a) * safeR);
-    }
-    vinePos.needsUpdate = true;
-    vineWall.geometry.boundingSphere = null;
-  };
 
   // PERF: the arena is static (only the gem crystal bobs), so bake its local matrices once.
   group.updateMatrixWorld(true);
@@ -987,11 +991,13 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
   });
 
   return {
-    theme,
+    theme, layout, source: level ? sceneFile : null,
     width: W,
     height: H,
     worldSize,
     walkable,
+    waterGrid,
+    pathGrid,
     tallGrass,
     minePos,
     chestSlots,
@@ -1001,6 +1007,7 @@ export async function loadWorldMap(themeId: WorldThemeId): Promise<ParsedWorldMa
     innerSpawns,
     playerSpawns,
     group,
+    mineModel: realMine, mineMixer, traps, trapGrid,
     gemMineCrystal,
     gemMineCrystalY: gemMineCrystal.position.y,
     gemMineHalo,

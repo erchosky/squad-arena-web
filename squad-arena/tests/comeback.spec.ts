@@ -1,0 +1,75 @@
+import {test, expect} from '@playwright/test';
+
+test('fusion starter, lucky redraw and ring transfer', async ({page},info) => {
+  const errors:string[]=[];
+  page.on('pageerror', e=>errors.push(e.message));
+  const shot=async(name:string)=>page.screenshot({path:'artifacts/comeback/'+info.project.name+name+'.png',scale:'css'});
+  await page.route('**/src/main.ts*', async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:(await response.text()).replace('engine.start();','window.engine=engine;engine.start();')});
+  });
+  await page.goto('/');
+  await page.click('#btn-enter-plaza');
+  await page.click('#btn-mode-card');
+  await page.click('[data-card=fusion_inicial]');
+  await page.click('#arena-play');
+  await page.waitForSelector('#prematch-choices button');
+  await page.waitForTimeout(380);
+  await shot('starter');
+  await page.click('#prematch-choices button:first-child');
+  const start=await page.evaluate(()=>{
+    const e=(window as any).engine,p=e.playerSquad,c=e.chests[0];
+    e.loop.stop();
+    e.countdownSeconds=0;
+    e.matchElapsed=205;
+    e.squads[1].gems=60;
+    p.coins=100;
+    e.chests=[c];
+    p.x=c.x;p.z=c.z;
+    e.updateChests(.02);
+    p.x+=10;
+    e.updateChests(.02);
+    p.x=c.x;
+    e.updateChests(.02);
+    e.emitSnapshot();
+    return e.squads.every((s:any)=>s.units[0].fused);
+  });
+  expect(start).toBe(true);
+  await page.click('#btn-reroll-chest');
+  await expect(page.locator('#hud-chest-rarity-label')).toContainText('SUERTE');
+  await page.waitForTimeout(420);
+  await shot('lucky');
+  await page.click('#hud-chest-choices button:first-child');
+  expect(await page.evaluate(async()=>{
+    const e=(window as any).engine,p=e.playerSquad;
+    const outcome=[p.fusionsCount,e.luck.wins];
+    e.returnToPlaza();
+    e.updateBalance({selectedModifier:'anillos'});
+    await e.startMatch();
+    e.selectOfferChoice(0);
+    e.countdownSeconds=0;
+    e.setMinimapVisible(true);
+    window.advanceTime!(200);
+    return outcome;
+  })).toEqual([2,1]);
+  await shot('ring');
+  const theft=await page.evaluate(()=>{
+    const e=(window as any).engine,p=e.playerSquad,r=e.rings,b=e.squads[1];
+    const next=(t:number)=>r.update(t,[p,b],true,()=>{});
+    p.x=r.ground[0].x;p.z=r.ground[0].z;
+    const original=p.gems;
+    next(1);
+    const gain=p.gems-original;
+    e.recruitHeroForSquad(p,'greg',1);
+    e.matchElapsed=2;
+    p.units[0].hp=0;
+    e.cleanupDeadUnits(p,b);
+    b.x=p.x;b.z=p.z;p.x+=10;
+    next(4.49);
+    const locked=b.rings===0;
+    next(4.51);
+    return [gain,p.gems-original,locked,b.rings,b.gems,r.ground.length];
+  });
+  expect(theft).toEqual([100,0,true,1,100,0]);
+  expect(errors).toEqual([]);
+});

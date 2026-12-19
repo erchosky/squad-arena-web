@@ -1,3 +1,29 @@
+import { allyModel, allyMotion, brood, summonedModel } from './Allies';
+import chicks from '../data/chicks.json' with { type: 'json' };
+import { companionModel, companionParts } from './Companions';
+import { Pinata, partyAssets, sticksPerKey } from './Pinata';
+import { PowerRings } from './PowerRings';
+import { PlayerInput } from './PlayerInput';
+import { strollPlaza, type PlazaUnit } from './PlazaCrowd';
+import rules from '../data/battleRules.json' with { type: 'json' };
+import { LuckyFind } from './LuckyFind';
+import { evolutionModel } from '../data/evolutions';
+import { book, milestone, settleBook, type Tallies, type Quarry } from '../data/monsterBook';
+import { outfitsFor, readOutfits } from '../data/outfits';
+import { installDeterministicMath, removeDeterministicMath } from '../net/deterministicMath';
+import { fnv1a, type NetFrame, type OnlineBridge, type OnlineSetup } from '../net/protocol';
+import { Elements } from './Elements';
+import { makeCannon } from './Cannon';
+import { FOODS, isFood, type Food } from './Feast';
+import { GardenSite, beeLimit, gardenProp, harvest, plant, specialists } from './Garden';
+import { battleLineup, drawCards } from './BattleLineup';
+import { trapInfo, trapState, type TrapKind } from '../world/ArenaTraps';
+import { WORLD_BOSS_META, HUNT_REWARD, type HuntGoal } from '../data/bosses';
+import { MonsterBatches } from '../world/MonsterBatches';
+import { InstancePool } from '../world/InstancePool';
+import { digSites, TreasureMarker, TreasureRoute, type DigReward } from './TreasureHunt';
+import { drawRadar } from '../ui/Radar';
+import { WorldLabels, type ScreenPoint } from '../ui/WorldLabels';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GradingPipeline } from '../core/GradingPipeline';
@@ -24,6 +50,8 @@ import {
   PASS_TIERS,
   PLACEMENT_CHEST_TAPS,
   PLAZA_UPGRADES,
+  ROUTE_REWARD,
+  routeId,
   saveProfile,
   SPELL_BY_ID,
   SPELLS,
@@ -48,15 +76,16 @@ import {
 import { SoundFX } from '../systems/SoundFX';
 import { createSeededRandom } from '../utils/random';
 import { AssetLibrary } from '../world/AssetLibrary';
-import { staticModel } from '../world/StaticModels';
+import { revealPlayer, staticModel } from '../world/StaticModels';
 import { LootRenderer } from './LootRenderer';
 import { Warmup } from '../core/Warmup';
 import {
   createChestMesh,
   createHeroMesh,
-  createBeeMesh,
+
   createLootMesh,
   createMonsterMesh,
+  CONTACT_SHADOW,
   createTreeMesh,
   useShowcaseShadow,
   type LootKind,
@@ -64,7 +93,10 @@ import {
   type UnitVisualRefs,
 } from '../world/ProceduralModels';
 import {
+  availableLayouts,
+  type ArenaLayout,
   isTallGrassWorldPos,
+  worldToTile,
   isWalkableWorldPos,
   loadPlazaScene,
   loadWorldMap,
@@ -73,6 +105,7 @@ import {
   type WorldThemeId,
 } from '../world/SceneMapLoader';
 import { updateAmbient } from '../world/Ambient';
+import { SunShadow } from '../world/SunShadow';
 import { Navigator } from './Navigator';
 import { chooseBotChestHero, computeBotIntent } from './BotAI';
 import {
@@ -89,210 +122,27 @@ import {
   type Squad,
   type SquadUnit,
 } from './SquadSystem';
+import { BossAttack, BossMotion } from './BossAttack';
 import { VfxSystem } from './VfxSystem';
 
-export type ScreenMode = 'plaza' | 'prematch' | 'playing' | 'paused' | 'results';
-
-export interface ChestEntity {
-  id: string;
-  rarity: HeroRarity;
-  x: number;
-  z: number;
-  ready: boolean;
-  respawnTimer: number;
-  mesh: THREE.Group;
-  lid: THREE.Mesh;
-  glowRing: THREE.Mesh;
-}
-
-export interface MonsterEntity {
-  id: string;
-  kind: MonsterKind;
-  x: number;
-  z: number;
-  homeX: number;
-  homeZ: number;
-  hp: number;
-  maxHp: number;
-  damage: number;
-  attackCooldown: number;
-  attackTimer: number;
-  radius: number;
-  coinsDrop: number;
-  gemsDrop: number;
-  alive: boolean;
-  respawnTimer: number;
-  mesh: THREE.Group;
-  customLabel?: string;
-  /** Dropped by an event: it does not come back once defeated. */
-  singleUse?: boolean;
-  /** 1 → 0 squash after taking a hit. */
-  squash?: number;
-}
-
-const WORLD_BOSS_META: Record<WorldThemeId, { alias: string; name: string }> = {
-  grasslands: { alias: 'boss_tree', name: '🌳 ÁRBOL GIGANTE' },
-  desert: { alias: 'boss_dragon', name: '🐉 BEBÉ DRAGÓN' },
-  beach: { alias: 'boss_kaiju', name: '🦖 KAIJU' },
-  citadel: { alias: 'boss_megaknight', name: '⚔️ MEGACABALLERO' },
-  snowpeak: { alias: 'boss_yeti', name: '❄️ YETI' },
-  lava: { alias: 'boss_pekka', name: '🤖 P.E.K.K.A.' },
-  spooky: { alias: 'boss_kaiju_spooky', name: '🎃 KAIJU TENEBROSO' },
-};
-
-export interface TreeEntity {
-  id: string;
-  x: number;
-  z: number;
-  hp: number;
-  maxHp: number;
-  alive: boolean;
-  respawnTimer: number;
-  wobble: number;
-  mesh: THREE.Group;
-}
-
-export interface LootEntity {
-  id: string;
-  kind: LootKind;
-  spellId?: SpellId;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  age: number;
-  collected: boolean;
-  phase: number;
-}
-
-/** Turns an angle towards another along the short way, frame-rate independent. */
-function turnTowards(from: number, to: number, speed: number, dt: number): number {
-  const delta = Math.atan2(Math.sin(to - from), Math.cos(to - from));
-  return from + delta * (1 - Math.exp(-speed * dt));
-}
-
-/** Real globals.csv LOOT_LIFETIME=15s for loose field drops; valuable pickups stay longer, never forever. */
-function lootLifetime(kind: LootKind): number {
-  return kind === 'coin' || kind === 'boot' || kind === 'heart' ? APK_GLOBALS.lootLifetimeSec : 75;
-}
-
-interface LobbedSpell {
-  ownerSquadId: string;
-  spellId: SpellId;
-  startX: number;
-  startZ: number;
-  targetX: number;
-  targetZ: number;
-  age: number;
-  duration: number;
-  mesh: THREE.Object3D;
-  reticle: THREE.Mesh;
-}
-
-interface AlliedMinion {
-  ownerSquadId: string;
-  kind: 'skeleton' | 'bear' | 'turret' | 'undead' | 'megacrab' | 'recruit';
-  x: number;
-  z: number;
-  hp: number;
-  damage: number;
-  attackTimer: number;
-  life: number;
-  mesh: THREE.Object3D;
-}
-
-export interface KillFeedEvent {
-  id: number;
-  text: string;
-  accent: string;
-  age: number;
-}
-
-export interface PendingChestOffer {
-  chestId: string | null;
-  rarity: HeroRarity;
-  cost: number;
-  choices: {
-    heroId: string;
-    willFuse: boolean;
-  }[];
-}
-
-export interface MatchResultSummary {
-  rank: number;
-  totalSquads: number;
-  isTop5: boolean;
-  isWin: boolean;
-  busted: boolean;
-  gems: number;
-  kills: number;
-  fusions: number;
-  chestsOpened: number;
-  trophyDelta: number;
-  coinsEarned: number;
-  placementTaps: number;
-  streakExtraTaps: number;
-  winStreakAfter: number;
-  brokenStreakBeforeLoss: number;
-  chestMultiplierUsed: 1 | 2 | 3 | 4;
-  modifier: ModifierId;
-  worldId: WorldThemeId;
-  leaderboard: { name: string; gems: number; isPlayer: boolean; alive: boolean; units: number }[];
-}
-
-export interface StarChestReveal {
-  heroId: string;
-  tierLevel: 3 | 4 | 5;
-  tierName: string;
-  wasPity: boolean;
-}
-
-export interface EngineSnapshot {
-  screen: ScreenMode;
-  profile: PlayerProfile;
-  balance: BalanceConfig;
-  activeModifier: ModifierId;
-  activeWorld: WorldThemeId;
-  remainingSeconds: number;
-  matchElapsed: number;
-  finalMinuteActive: boolean;
-  countdownSeconds: number;
-  playerSquad: Squad | null;
-  playerRank: number;
-  aliveSquads: number;
-  leaderboard: { id: string; name: string; gems: number; isPlayer: boolean; alive: boolean; units: number }[];
-  pendingOffer: PendingChestOffer | null;
-  nextChestCost: number;
-  nearbyBoss: { name: string; hp: number; maxHp: number } | null;
-  killFeed: KillFeedEvent[];
-  result: MatchResultSummary | null;
-}
-
-const SQUAD_COLORS = [
-  '#38bdf8',
-  '#f43f5e',
-  '#f59e0b',
-  '#a855f7',
-  '#22c55e',
-  '#ec4899',
-  '#fb923c',
-  '#14b8a6',
-  '#eab308',
-  '#6366f1',
-];
-
-// Themed model for the choppable trees of each world (falls back to the grassland pine if missing).
-const CHOPPABLE_TREE_ALIAS: Record<WorldThemeId, string> = {
-  grasslands: 'tree',
-  desert: 'desert_cactus',
-  beach: 'beach_palm',
-  citadel: 'citadel_pine',
-  snowpeak: 'snowpeak_pine',
-  lava: 'tree',
-  spooky: 'spooky_tree',
-};
+import {
+  turnTowards,
+  lootLifetime,
+  SQUAD_COLORS,
+  CHOPPABLE_TREE_ALIAS,
+  type ScreenMode,
+  type ChestEntity,
+  type MonsterEntity,
+  type TreeEntity,
+  type LootEntity,
+  type LobbedSpell,
+  type AlliedMinion,
+  type KillFeedEvent,
+  type PendingChestOffer,
+  type MatchResultSummary,
+  type StarChestReveal,
+  type EngineSnapshot,
+} from './MatchTypes';
 
 export class MatchEngine {
   readonly renderer: THREE.WebGLRenderer;
@@ -307,13 +157,8 @@ export class MatchEngine {
   balance: BalanceConfig = { ...DEFAULT_BALANCE };
 
   private readonly loop: Loop;
-  private readonly overlayCanvas: HTMLCanvasElement;
-  private readonly overlayCtx: CanvasRenderingContext2D;
-  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly labels: WorldLabels;
   private readonly minimapCtx: CanvasRenderingContext2D;
-  private readonly hudSpriteCoin = new Image();
-  private readonly hudSpriteGem = new Image();
-  private readonly hudSpriteKey = new Image();
 
   private mapRoot = new THREE.Group();
   private plazaMapRoot = new THREE.Group();
@@ -335,6 +180,29 @@ export class MatchEngine {
   private vineRadius = 62;
   private activeModifier: ModifierId = 'doble_problema';
   private turboDustAccum = 0;
+  private roundBook: Tallies = {};
+  quarry?: Quarry;
+
+  get huntProgress() {
+    const id = this.quarry?.id;
+    if (!id) return;
+    const count = (this.profile.monsters[id] ?? 0) + (this.roundBook[id] ?? 0);
+    return {id, count, ...milestone(id, count)};
+  }
+
+  private nearestQuarry() {
+    const ps = this.playerSquad;
+    if (!this.quarry || !ps) return;
+    let best = Infinity, target: MonsterEntity | undefined;
+    for (const m of this.monsters) {
+      if (!m.alive || m.kind !== this.quarry.kind || this.insideVines(m.x, m.z, 0)) continue;
+      const d = (m.x - ps.x) ** 2 + (m.z - ps.z) ** 2;
+      if (d < best) { best = d; target = m; }
+    }
+    return target;
+  }
+
+  private readonly huntGoals = new Set<HuntGoal>();
   private matchMonstersBusted = 0;
   private matchTreesChopped = 0;
   private matchCoinsCollected = 0;
@@ -343,14 +211,20 @@ export class MatchEngine {
   private squads: Squad[] = [];
   private playerSquad: Squad | null = null;
   private chests: ChestEntity[] = [];
+  private readonly elements = new Elements(this.worldGroup, this.vfx);
   private monsters: MonsterEntity[] = [];
+  private giants: MonsterEntity[] = [];
+  private bosses: MonsterEntity[] = [];
   private trees: TreeEntity[] = [];
   private loot: LootEntity[] = [];
+  private camps: MonsterBatches | null = null;
   private readonly lootView = new LootRenderer();
   private readonly viewPlanes = new THREE.Frustum();
   private readonly viewMatrix = new THREE.Matrix4();
   private readonly viewSphere = new THREE.Sphere();
   private simTime = 0;
+  private animationTime = 0;
+  private radarElapsed = 0;
   // Canvas size in CSS pixels. Reading clientWidth every frame forced a layout whenever the HUD changed.
   private viewWidth = 1;
   private viewHeight = 1;
@@ -378,6 +252,7 @@ export class MatchEngine {
   }[] = [];
   private meteorSeq = 0;
   private meteorTimer = 12;
+  private gardens: GardenSite[] = [];
   private minions: AlliedMinion[] = [];
   private killFeed: KillFeedEvent[] = [];
   private killFeedSeq = 1;
@@ -393,21 +268,25 @@ export class MatchEngine {
   private targetLockRing: THREE.Mesh;
 
   // Pending chest / starter picker
+  private matchLineup: string[] = [];
+  private rings?: PowerRings;
+  private ringTarget() {
+    if (this.playerSquad) return this.rings?.target(this.playerSquad, this.squads, p => !this.insideVines(p.x,p.z,0));
+  }
+  private readonly luck = new LuckyFind();
   private pendingOffer: PendingChestOffer | null = null;
   private lastResult: MatchResultSummary | null = null;
 
   // Lighting rig (follows player for razor-sharp shadows + adapts to all 6 biomes!)
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
+  private sun!: SunShadow;
   private rimFillLight!: THREE.DirectionalLight;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private currentFov = 42;
 
   // Input state
-  private keys = new Set<string>();
-  private stickX = 0;
-  private stickZ = 0;
-  private turboButtonHeld = false;
+  private readonly input = new PlayerInput();
   private cameraShake = 0;
   private hitstopTimer = 0;
   private cameraPos = new THREE.Vector3(0, 16, 14);
@@ -418,31 +297,22 @@ export class MatchEngine {
   private readonly trackRemoval = (event: { child: THREE.Object3D }) => {
     this.pendingRelease.add(event.child);
   };
-  private static readonly SHADOW_FIT_HEIGHTS = [0, 5];
-  private readonly shadowFitRay = new THREE.Vector3();
-  private readonly shadowFitHit = new THREE.Vector3();
-  // Light-view basis for a sun at target + (20, 44, 24) looking at the target (same math as Matrix4.lookAt).
-  private readonly shadowFitRight = new THREE.Vector3(0, 1, 0)
-    .cross(new THREE.Vector3(20, 44, 24).normalize())
-    .normalize();
-  private readonly shadowFitUp = new THREE.Vector3(20, 44, 24).normalize().cross(this.shadowFitRight).normalize();
-  private minimapTerrain: HTMLCanvasElement | null = null;
-  private minimapTerrainKey: unknown = null;
   private minimapVisible = false;
   private navigator: Navigator | null = null;
+  private routes = new Map<Squad, TreasureRoute>();
+  private treasureMarker?: TreasureMarker;
+  private openings: { root: THREE.Group; action: THREE.AnimationAction; x: number; z: number }[] = [];
+  private mineBounce = false;
+  private trapNotice = '';
+  private waypoint: { x: number; z: number } | null = null;
+  private guidance?: { cell: string; goal: { x: number; z: number }; path: { x: number; z: number }[] };
+
+  private get treasure() {
+    return this.playerSquad && this.routes.get(this.playerSquad);
+  }
 
   // Strolling animated showcase units in the REAL Plaza (interactive tap-to-react!)
-  private plazaUnits: {
-    key: string;
-    heroId: string;
-    refs: UnitVisualRefs;
-    x: number;
-    z: number;
-    targetX: number;
-    targetZ: number;
-    waitTimer: number;
-    jumpAnim: number;
-  }[] = [];
+  private plazaUnits: PlazaUnit[] = [];
   private readonly raycaster = new THREE.Raycaster();
   private readonly ptrNdc = new THREE.Vector2();
 
@@ -465,22 +335,20 @@ export class MatchEngine {
     this.grading = new GradingPipeline(this.renderer, this.scene, this.camera);
     this.grading.setSceneGrading('plaza');
     this.warmup = new Warmup(this.renderer, this.scene);
-    this.overlayCanvas = overlayCanvas;
-    const oCtx = overlayCanvas.getContext('2d');
-    if (!oCtx) throw new Error('Failed to get 2D overlay context');
-    this.overlayCtx = oCtx;
+    this.labels = new WorldLabels(overlayCanvas);
 
-    this.minimapCanvas = minimapCanvas;
     const mCtx = minimapCanvas.getContext('2d');
     if (!mCtx) throw new Error('Failed to get minimap 2D context');
     this.minimapCtx = mCtx;
 
-    this.hudSpriteCoin.src = '/local-converted/ui/icon_coin.png';
-    this.hudSpriteGem.src = '/local-converted/ui/icon_gem.png';
-    this.hudSpriteKey.src = '/local-converted/ui/icon_key.png';
 
     this.sound.setMuted(this.profile.muted);
 
+    // These are identity containers. Updating their matrices every frame forces Three
+    // to multiply every descendant again, including static terrain and hidden models.
+    for (const root of [this.scene, this.mapRoot, this.plazaMapRoot, this.worldGroup, this.plazaGroup]) {
+      root.matrixAutoUpdate = false;
+    }
     this.setupLighting();
     for (const parent of [this.scene, this.worldGroup, this.plazaGroup, this.showcaseGroup]) {
       parent.addEventListener('childremoved', this.trackRemoval);
@@ -494,6 +362,7 @@ export class MatchEngine {
     this.showcaseGroup.visible = false;
     this.scene.add(this.vfx.group);
     this.scene.add(this.lootView.group);
+    this.scene.add(this.shadowGroup);
     this.mapRoot.visible = false;
 
     this.targetLockRing = new THREE.Mesh(
@@ -539,7 +408,14 @@ export class MatchEngine {
     });
 
     this.loop = new Loop(
-      (dt, elapsed) => this.update(dt, elapsed),
+      (dt, elapsed) => {
+        if (this.stepper) {
+          this.syncRenderSize();
+          this.stepper(dt);
+        } else {
+          this.update(dt, elapsed);
+        }
+      },
       () => this.render(),
     );
 
@@ -548,16 +424,21 @@ export class MatchEngine {
   }
 
   /** Models needed to show a hero in the lobby at its current level. */
-  private heroModels(id: string): string[] {
-    const def = HERO_BY_ID[id];
-    if (!def) return [];
-    const fused = (this.profile.heroLevels[id] ?? 1) >= 4 && def.fusedModelAlias;
-    return fused ? [def.modelAlias, fused] : [def.modelAlias];
+  private playerModel(id: string, preview?: number): string | undefined {
+    return preview === undefined
+      ? this.profile.outfits[id] ?? evolutionModel(id, this.profile.heroLevels[id] ?? 1)
+      : evolutionModel(id, preview);
+  }
+
+  private heroModels(id: string, preview?: number): string[] {
+    const model = this.playerModel(id, preview);
+    const base = HERO_BY_ID[id].modelAlias;
+    return model ? [base, model] : [base];
   }
 
   /** Models of the strolling heroes and of the buildings the player owns. */
   private plazaModels(): string[] {
-    const heroes = this.profile.activeLineup.filter((id) => HERO_BY_ID[id]).slice(0, 8);
+    const heroes = battleLineup(this.profile).slice(0, 8);
     const buildings = PLAZA_UPGRADES.filter((b) => this.profile.unlockedPlazaBuildings.includes(b.id));
     return [...heroes.flatMap((id) => this.heroModels(id)), ...buildings.map((b) => b.modelAlias)];
   }
@@ -565,16 +446,15 @@ export class MatchEngine {
   private worldQueue: Promise<unknown> = Promise.resolve();
 
   /** Loads run one after another, so a background preload can never overwrite the world a match asked for. */
-  private loadThemeWorld(worldId: WorldThemeId): Promise<ParsedWorldMap> {
+  private loadThemeWorld(worldId: WorldThemeId, layout: ArenaLayout): Promise<ParsedWorldMap> {
     const next = this.worldQueue.then(async () => {
-      if (this.currentMap?.theme.id === worldId) return this.currentMap;
-      const map = await loadWorldMap(worldId);
+      if (!this.online && this.currentMap?.theme.id === worldId && this.currentMap.layout === layout) return this.currentMap;
+      const map = await loadWorldMap(worldId, layout);
       while (this.mapRoot.children.length > 0) {
         const old = this.mapRoot.children[0];
         this.mapRoot.remove(old);
         releaseObject3D(old, true); // whole procedural arena (ground texture, instanced props…) is discarded
       }
-      if (this.minimapTerrainKey !== map) this.minimapTerrain = null;
       this.currentMap = map;
       this.navigator = new Navigator(map);
       this.mapRoot.add(map.group);
@@ -590,8 +470,8 @@ export class MatchEngine {
   private preloadSelectedWorld(delay: number): void {
     clearTimeout(this.worldPreloadTimer);
     this.worldPreloadTimer = window.setTimeout(() => {
-      if (this.screen !== 'plaza' || this.startingMatch || this.currentMap?.theme.id === this.balance.selectedWorld) return;
-      void this.loadThemeWorld(this.balance.selectedWorld).then((map) => {
+      if (this.screen !== 'plaza' || this.startingMatch || (this.currentMap?.theme.id === this.balance.selectedWorld && this.currentMap.layout === this.balance.layout)) return;
+      void this.loadThemeWorld(this.balance.selectedWorld, this.balance.layout).then((map) => {
         if (this.currentMap === map) this.warmup.later(() => map.group);
       }).catch(() => undefined);
     }, delay);
@@ -644,6 +524,7 @@ export class MatchEngine {
 
   dispose(): void {
     this.loop.stop();
+    this.clearMatchWorld();
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
@@ -667,12 +548,11 @@ export class MatchEngine {
   // ===== Public Input & UI Actions =====
 
   setStickVector(x: number, z: number): void {
-    this.stickX = x;
-    this.stickZ = z;
+    this.input.setStick(x, z);
   }
 
   setTurboHeld(held: boolean): void {
-    this.turboButtonHeld = held;
+    this.input.setTurboHeld(held);
   }
 
   toggleMute(): boolean {
@@ -681,6 +561,17 @@ export class MatchEngine {
     saveProfile(this.profile);
     this.emitSnapshot();
     return this.profile.muted;
+  }
+
+  equipOutfit(heroId: string, alias: string): void {
+    if (this.screen !== 'plaza' || this.showcaseHeroId !== heroId) return;
+    if (alias && !outfitsFor(heroId).some(item => item.alias === alias)) return;
+    if (alias) this.profile.outfits[heroId] = alias;
+    else delete this.profile.outfits[heroId];
+    saveProfile(this.profile);
+    this.setShowcaseHero(heroId);
+    this.rebuildPlazaShowcase();
+    this.emitSnapshot();
   }
 
   evolveHero(heroId: string): { newTierName: string; starTokens: number; portalEnergy: number } | null {
@@ -869,8 +760,15 @@ export class MatchEngine {
 
   updateBalance(patch: Partial<BalanceConfig>): void {
     // Only switch the arena on match start. An async preview must never replace a live map.
-    this.balance = { ...this.balance, ...patch };
-    if (patch.selectedWorld) this.preloadSelectedWorld(500);
+    const previous = this.balance;
+    this.balance = { ...previous, ...patch };
+    if (patch.gameMode && patch.gameMode !== previous.gameMode && !patch.layout) {
+      this.balance.layout = patch.gameMode === 'showdown' ? 'showdown' : '1';
+    }
+    if (!availableLayouts(this.balance.selectedWorld).includes(this.balance.layout)) this.balance.layout = '1';
+    if (this.balance.selectedWorld !== previous.selectedWorld || this.balance.layout !== previous.layout) {
+      this.preloadSelectedWorld(500);
+    }
     this.emitSnapshot();
   }
 
@@ -940,7 +838,7 @@ export class MatchEngine {
   }
 
   get currentScreen(): ScreenMode {
-    return this.screen;
+    return this.onlineMenu && this.screen === 'playing' ? 'paused' : this.screen;
   }
 
   createCustomHero(hero: HeroDefinition): void {
@@ -972,6 +870,10 @@ export class MatchEngine {
   private emoteSeq = 0;
 
   triggerPlayerEmote(customEmoji?: string): void {
+    if (this.online && !this.applyingNet) {
+      if (this.screen === 'playing' && this.playerSquad?.alive) this.net?.sendAction(['emote', this.emoteSeq++ % 6]);
+      return;
+    }
     if (this.screen !== 'playing' || !this.playerSquad || !this.playerSquad.alive) return;
     const emotes = ['😎 ¡GG!', '🔥 ¡TOP 1 ES!', '👑 ¡VAMOS!', '💎 ¡MÍAS!', '😂 ¡JAJA!', '⚡ ¡TURBO!'];
     const label = customEmoji ?? emotes[this.emoteSeq++ % emotes.length];
@@ -1012,7 +914,16 @@ export class MatchEngine {
     return this.showcasePedestal = pedestal;
   }
 
-  setShowcaseHero(heroId: string | null): void {
+  private showcaseAlly?: ReturnType<typeof allyMotion>;
+  private showcaseRequest = 0;
+
+  setShowcaseHero(heroId: string | null, preview?: number): void {
+    const request = ++this.showcaseRequest;
+    if (this.showcaseAlly) {
+      this.showcaseGroup.remove(this.showcaseAlly.body);
+      releaseObject3D(this.showcaseAlly.body);
+      this.showcaseAlly = undefined;
+    }
     const def = heroId ? HERO_BY_ID[heroId] : undefined;
     const show = def !== undefined && this.screen === 'plaza';
     this.showcaseHeroId = show ? heroId : null;
@@ -1029,23 +940,24 @@ export class MatchEngine {
     if (!show || !heroId) return;
 
     this.getShowcasePedestal();
-    const fused = (this.profile.heroLevels[heroId] ?? 1) >= 4;
-    const key = heroId + fused + def.modelAlias;
+    const model = this.playerModel(heroId, preview);
+    const key = model ?? def.modelAlias;
     let refs = this.showcaseCache.get(key);
-    const models = this.heroModels(heroId);
-    if (!refs && !models.every((alias) => AssetLibrary.settled(alias))) {
-      // Opened before its model arrived: fetch it ahead of the rest and show it as soon as it is here.
+    const models = this.heroModels(heroId, preview);
+    const level = preview ?? this.profile.heroLevels[heroId] ?? 1;
+    const ally = allyModel(heroId, level, preview ? undefined : this.profile.outfits[heroId]);
+    if (ally) models.push(ally);
+    if (heroId === 'jessie') models.push('turretbase_' + Math.min(level, 4));
+    if (!models.every(alias => AssetLibrary.settled(alias))) {
       void AssetLibrary.preload(models).then(() => {
-        if (this.showcaseHeroId === heroId) this.setShowcaseHero(heroId);
+        if (request === this.showcaseRequest) this.setShowcaseHero(heroId, preview);
       });
       return;
     }
     if (!refs) {
-      refs = createHeroMesh(def, fused);
+      refs = createHeroMesh(def, false, model);
       useShowcaseShadow(refs.group);
-      // Fused bodies already have a larger native scale. Keep their weapon
-      // swing and crown within the same preview space.
-      refs.group.scale.setScalar(fused ? 1.12 : 1.62);
+      refs.group.scale.setScalar(1.62);
       refs.group.position.set(0, 0.1, 0);
       this.showcaseGroup.add(refs.group);
       if (this.showcaseCache.size >= 10) {
@@ -1060,11 +972,20 @@ export class MatchEngine {
     refs.group.visible = true;
     refs.setAnimState?.('idle', 1.0);
     this.showcaseUnit = refs;
+    if (ally) this.showcaseAlly = allyMotion(ally, heroId === 'chicken' ? 1.03 : 1.55);
+    refs.group.position.x = this.showcaseAlly ? -.93 : 0;
+    refs.group.scale.setScalar(this.showcaseAlly ? 1.4 : 1.62);
+    if (this.showcaseAlly) {
+      this.showcaseAlly.body.position.set(1.25, .1, .32);
+      this.showcaseGroup.add(this.showcaseAlly.body);
+      this.showcaseAlly.motion.strike();
+    }
     this.showcaseAttackTimer = (refs.actions?.attack?.getClip().duration ?? 1) / 1.15;
   }
 
   triggerShowcaseAttack(): void {
     if (!this.showcaseUnit) return;
+    this.showcaseAlly?.motion.strike();
     const attack = this.showcaseUnit.actions?.attack;
     this.showcaseAttackTimer = (attack?.getClip().duration ?? 1.2) / 1.15;
     if (attack) attack.time = 0;
@@ -1089,10 +1010,24 @@ export class MatchEngine {
   }
 
   private async prepareMatch(): Promise<void> {
+    if (!this.online) this.restoreOfflineBalance();
     this.sound.unlock();
     this.sound.playGo();
-    await AssetLibrary.preloadAll();
-    const map = await this.loadThemeWorld(this.balance.selectedWorld);
+    const recruits = [...(this.online?.lineup ?? battleLineup(this.profile)), ...specialists, 'greg'];
+    const outfits = recruits.flatMap(id => this.heroModels(id));
+    for (const id of recruits) {
+      const ally = allyModel(id, this.profile.heroLevels[id] ?? 1, this.profile.outfits[id]);
+      if (ally) outfits.push(ally);
+    }
+    outfits.push('turretbase_2');
+    for (const id of ['nita', 'drt', 'jessie']) {
+      if (recruits.includes(id)) outfits.push(...companionParts(id, this.profile.heroLevels[id] ?? 1, this.profile.outfits[id]));
+    }
+    const elite = evolutionModel('barbarian', this.profile.heroLevels.barbarian ?? 1, true);
+    if (elite && recruits.includes('barbarian') && !this.profile.outfits.barbarian) outfits.push(elite);
+    await Promise.all([AssetLibrary.preloadAll(), AssetLibrary.preload(outfits), AssetLibrary.preload(this.onlineOutfitModels())]);
+    const map = await this.loadThemeWorld(this.balance.selectedWorld, this.balance.layout);
+    if (this.online) this.reseedOnline();
     this.preparing = true;
     this.setShowcaseHero(null);
     this.grading.setSceneGrading(map.theme.id);
@@ -1103,12 +1038,13 @@ export class MatchEngine {
     this.mapRoot.visible = true;
     this.lastResult = null;
     this.matchElapsed = 0;
+    this.roundBook = {};
+    this.huntGoals.clear();
     this.matchMonstersBusted = 0;
     this.matchTreesChopped = 0;
     this.matchCoinsCollected = 0;
     this.remainingSeconds = this.balance.matchDurationSeconds;
     this.finalMinuteTriggered = false;
-    this.chestPhase = 'common';
     this.gemMineEruptTimer = 0;
     this.vineRadius = map.worldSize * 0.52;
     map.setVineRadius(this.vineRadius);
@@ -1120,24 +1056,52 @@ export class MatchEngine {
       this.activeModifier = this.balance.selectedModifier;
     }
 
+    if (this.activeModifier === 'pinata_party') await AssetLibrary.preload(partyAssets);
+    if (this.activeModifier === 'deshielo') await AssetLibrary.preload(['boss_frost', 'frost']);
+    this.chestPhase = this.activeModifier === 'epic_overload' ? 'epic' : 'common';
     this.populateArenaWorld(map);
     this.spawnSquads(map);
+    if (this.activeModifier === 'anillos') {
+      this.rings = new PowerRings(this.worldGroup, map.minePos, (x,z) => this.navigator!.nearestWalkable(x,z));
+    }
+    if (this.activeModifier === 'feast') {
+      // Give each squad a visible first pickup. Scatter the other dishes across the arena.
+      this.squads.forEach((sq, i) => this.spawnLootItem(sq.x + 4, sq.z, FOODS[i % 3]));
+      this.pickUniqueRandom([...map.innerSpawns, ...map.crateSlots], 21).forEach((p, i) =>
+        this.spawnLootItem(p.x, p.z, FOODS[i % 3]));
+    }
+    if (this.activeModifier === 'treasure') {
+      const sites = digSites(map, [...this.chests, ...this.trees, ...this.monsters.filter(m => m.kind === 'crate')]);
+      for (const sq of this.squads) {
+        const route = new TreasureRoute(sites, this.navigator!, this.rng);
+        route.locate(sq, this.vineRadius);
+        this.routes.set(sq, route);
+      }
+      this.treasureMarker = new TreasureMarker();
+      this.worldGroup.add(this.treasureMarker);
+      this.treasureMarker.sync(this.treasure!, 0, 0, null);
+    }
 
-    // Pre-match: offer 3 Common starting heroes (exact Squad Busters opening!)
-    const starterPool = this.profile.activeLineup.filter(
-      (id) => HERO_BY_ID[id] && HERO_BY_ID[id].rarity === 'common',
-    );
-    const fallbackPool = HERO_ROSTER.filter((h) => h.rarity === 'common').map((h) => h.id);
-    const choices = this.pickUniqueRandom(starterPool.length >= 3 ? starterPool : fallbackPool, 3);
+    this.matchLineup = this.online?.lineup ?? battleLineup(this.profile);
+    const event = this.activeModifier === 'garden';
+    this.gardens = plant(map, this.squads, [...this.chests, ...this.monsters, ...this.trees],
+      [...(event || this.matchLineup.includes('mavis') ? ['carrot' as const] : []),
+       ...(event || this.matchLineup.includes('bea') ? ['hive' as const] : [])]);
+    for (const site of this.gardens) this.worldGroup.add(site.mesh);
+    const choices = event ? specialists : drawCards(this.matchLineup, this.playerSquad!, 'common', this.rng, undefined, true);
+    if (this.online) this.online.starterChoices = [...choices];
     this.pendingOffer = {
       chestId: null,
       rarity: 'common',
       cost: 0,
-      choices: choices.map((heroId) => ({ heroId, willFuse: false })),
+      choices: choices.map((heroId) => ({ heroId, willFuse: this.activeModifier === 'fusion_inicial' })),
     };
 
     // Give bots their starting hero (+ Free Fused Greg in Crystal Forest modifier!)
     for (const sq of this.squads) {
+      if (this.activeModifier === 'deshielo') this.giveSpellToSquad(sq, 'horno');
+      if (this.activeModifier === 'artilleria') this.giveSpellToSquad(sq, 'canon');
+      if (this.activeModifier === 'gigantes_centro') this.giveSpellToSquad(sq, 'barril');
       if (this.activeModifier === 'crystal_forest') {
         addUnitToSquad({
           squad: sq,
@@ -1148,8 +1112,12 @@ export class MatchEngine {
           fused: true,
         });
       }
-      if (!sq.isPlayer) {
+      if (!sq.isPlayer && !sq.human) {
         const botStarter = choices[Math.floor(this.rng() * choices.length)] ?? 'barbarian';
+        if (this.activeModifier === 'fusion_inicial') {
+          this.recruitHeroForSquad(sq, botStarter, 1, true);
+          continue;
+        }
         addUnitToSquad({
           squad: sq,
           heroId: botStarter,
@@ -1170,6 +1138,8 @@ export class MatchEngine {
     this.meteorTimer = 11;
 
     // Anything the lobby did not get to prepare is finished behind the loading message.
+    this.refreshView();
+    this.camps?.sync(this.isInView);
     await this.warmup.finish([this.mapRoot, this.worldGroup]);
 
     this.screen = 'prematch';
@@ -1179,58 +1149,71 @@ export class MatchEngine {
   }
 
   rerollCurrentOffer(): void {
+    if (this.online && !this.applyingNet) {
+      if (this.screen === 'playing' && this.pendingOffer?.chestId) this.net?.sendAction(['reroll', this.pendingOffer.chestId]);
+      return;
+    }
     if (!this.pendingOffer || !this.playerSquad || !this.playerSquad.alive) return;
-    if (this.pendingOffer.chestId === null) return; // Don't reroll starter
+    if (this.screen !== 'playing' || this.pendingOffer.chestId === null) return;
+    const chest = this.chests.find(c => c.id === this.pendingOffer?.chestId);
+    if (!chest?.ready || this.matchLineup.length < 6) return;
     if (this.playerSquad.chestRerollsLeft <= 0) return;
 
     this.playerSquad.chestRerollsLeft -= 1;
     const prevIds = new Set(this.pendingOffer.choices.map((c) => c.heroId));
     const choices = this.rollChestChoices(this.playerSquad, this.pendingOffer.rarity, prevIds);
+    const lucky = this.pendingOffer.lucky;
     this.pendingOffer = {
       ...this.pendingOffer,
       choices: choices.map((heroId) => ({
         heroId,
-        willFuse: canPickTriggerFusion(this.playerSquad!, heroId),
+        willFuse: lucky || canPickTriggerFusion(this.playerSquad!, heroId, this.activeModifier === 'doble_problema' ? 2 : 1, this.activeModifier === 'doppelgangers'),
       })),
     };
+    chest.playerCards = choices;
+    for (const id of choices) this.warmHero(id);
     this.sound.reroll();
     this.emitSnapshot();
   }
 
   selectOfferChoice(index: number): void {
+    if (this.online && !this.applyingNet) {
+      this.sendOnlinePick(index);
+      return;
+    }
     if (!this.pendingOffer || !this.playerSquad || !this.playerSquad.alive) return;
     const picked = this.pendingOffer.choices[index];
     if (!picked) return;
 
     const isStarter = this.pendingOffer.chestId === null;
+    const fusionKey = !isStarter && this.playerSquad.fusionKeys > 0;
+    const lucky = !fusionKey && !!this.pendingOffer.lucky;
     if (!isStarter) {
       const chest = this.chests.find(c => c.id === this.pendingOffer?.chestId);
       if (this.screen !== 'playing' || !chest?.ready ||
           Math.hypot(this.playerSquad.x - chest.x, this.playerSquad.z - chest.z) > 3.5) return;
       const cost = getNextChestCost(this.playerSquad, this.balance, this.activeModifier, chest.rarity);
-      if (this.playerSquad.freeChestKeys > 0) {
+      if (fusionKey) {
+        this.playerSquad.fusionKeys--;
+        if (this.activeModifier !== 'deshielo') this.huntGoals.add('fusion');
+      } else if (this.playerSquad.freeChestKeys > 0) {
         this.playerSquad.freeChestKeys -= 1;
         this.vfx.spawnFloatingText(this.playerSquad.x, 2.7, this.playerSquad.z, '🗝️ ¡COFRE GRATIS!', '#fde047', 1.15);
       } else {
         if (this.playerSquad.coins < cost) return;
         this.playerSquad.coins -= cost;
       }
+      this.luck.spend(this.playerSquad, this.matchElapsed, lucky);
+      if (lucky) this.pushKillFeed('¡Golpe de suerte! Fusión directa', '#fde047');
       this.playerSquad.chestsOpened += 1;
 
-      chest.ready = false;
-      const chestDef = APK_CHESTS[chest.rarity];
-      chest.respawnTimer = this.finalMinuteTriggered
-        ? chestDef.lastMinuteSpawnIntervalSec
-        : chestDef.spawnIntervalSec;
-      chest.mesh.visible = false;
-      this.vfx.spawnSparks(chest.x, 1.3, chest.z, '#fde047', 12, this.rng);
+      this.openChest(chest);
+      this.vfx.spawnSparks(chest.x, 1.3, chest.z, '#fde047', 12, this.fxr);
 
       if (squadHasHero(this.playerSquad, 'battlehealer')) {
         this.healSquad(this.playerSquad, 380);
       }
-      if (squadHasHero(this.playerSquad, 'pam')) {
-        this.triggerPamHealingStation(this.playerSquad);
-      }
+
       if (squadHasHero(this.playerSquad, 'royaleking')) {
         this.triggerRoyaleKingRecruits(this.playerSquad);
       }
@@ -1241,7 +1224,8 @@ export class MatchEngine {
     }
 
     const copies = !isStarter && this.activeModifier === 'doble_problema' ? 2 : 1;
-    this.recruitHeroForSquad(this.playerSquad, picked.heroId, copies);
+    this.recruitHeroForSquad(this.playerSquad, picked.heroId, copies, fusionKey || lucky || (isStarter && this.activeModifier === 'fusion_inicial'));
+    if (!isStarter && squadHasHero(this.playerSquad, 'pam')) this.triggerPamHealingStation(this.playerSquad);
 
     this.pendingOffer = null;
 
@@ -1258,6 +1242,11 @@ export class MatchEngine {
   }
 
   castPlayerSpell(slotIndex = 0): void {
+    if (this.online && !this.applyingNet) {
+      const id = this.playerSquad?.spells[slotIndex];
+      if (id && this.screen === 'playing' && this.playerSquad?.alive) this.net?.sendAction(['spell', slotIndex, id]);
+      return;
+    }
     if (this.screen !== 'playing' || !this.playerSquad || !this.playerSquad.alive) return;
     const spellId = this.playerSquad.spells[slotIndex];
     if (!spellId) return;
@@ -1267,6 +1256,10 @@ export class MatchEngine {
   }
 
   setPaused(paused: boolean): void {
+    if (this.online) {
+      this.toggleOnlineMenu(paused);
+      return;
+    }
     if (this.screen !== 'playing' && this.screen !== 'paused') return;
     if (paused === (this.screen === 'paused')) return;
     this.handleBlur();
@@ -1277,6 +1270,10 @@ export class MatchEngine {
   }
 
   returnToPlaza(): void {
+    this.endOnline(true);
+    this.restoreOfflineBalance();
+    this.quarry = undefined;
+    this.roundBook = {};
     this.sound.click();
     this.clearMatchWorld();
     this.pendingOffer = null;
@@ -1328,6 +1325,7 @@ export class MatchEngine {
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.03;
     this.scene.add(this.sunLight);
+    this.sun = new SunShadow(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     // Subtle cool sky back-rim fill so dark silhouettes stay colorful without washing out midtones
@@ -1362,10 +1360,7 @@ export class MatchEngine {
     this.rimFillLight.intensity = p.rimInt;
     // Reset sun target to plaza center when outside battle
     if (worldId === 'plaza') {
-      this.sunLight.position.set(22, 46, 26);
-      this.sunLight.target.position.set(0, 0, 0);
-      this.sunLight.target.updateMatrixWorld();
-      this.resetShadowFrustum();
+      this.sun.reset();
     }
   }
 
@@ -1373,14 +1368,14 @@ export class MatchEngine {
 
   /** Matches the plaza to the profile, touching only the heroes and buildings that changed. */
   private rebuildPlazaShowcase(): void {
-    const wanted = this.profile.activeLineup.filter((id) => HERO_BY_ID[id]).slice(0, 8);
+    const wanted = battleLineup(this.profile).slice(0, 8);
     const late = this.plazaModels().filter((alias) => !AssetLibrary.settled(alias));
     if (late.length > 0) {
       // Heroes and buildings appear together once their models are in.
       void AssetLibrary.preload(late).then(() => this.rebuildPlazaShowcase());
       return;
     }
-    const keyOf = (id: string) => id + ((this.profile.heroLevels[id] ?? 1) >= 4) + AssetLibrary.has(HERO_BY_ID[id].modelAlias);
+    const keyOf = (id: string) => this.playerModel(id) ?? HERO_BY_ID[id].modelAlias;
     const kept = new Map(this.plazaUnits.map((u) => [u.key, u]));
     this.plazaUnits = wanted.map((heroId, idx) => {
       const key = keyOf(heroId);
@@ -1389,7 +1384,7 @@ export class MatchEngine {
         kept.delete(key);
         return current;
       }
-      const refs = createHeroMesh(HERO_BY_ID[heroId], (this.profile.heroLevels[heroId] ?? 1) >= 4);
+      const refs = createHeroMesh(HERO_BY_ID[heroId], false, this.playerModel(heroId));
       const angle = (idx / wanted.length) * Math.PI * 2;
       const r = 4.6 + (idx % 2) * 2.1;
       const x = Math.cos(angle) * r;
@@ -1398,6 +1393,12 @@ export class MatchEngine {
       refs.group.rotation.y = Math.atan2(-x, -z) + Math.PI;
       refs.setAnimState?.('idle', 1);
       this.plazaGroup.add(refs.group);
+      // Textures go up to the GPU over the next frames instead of all in the frame after the click.
+      refs.group.visible = false;
+      this.warmup.first(refs.group, () => {
+        refs.group.visible = true;
+        this.frameDirty = true;
+      });
       return { key, heroId, refs, x, z, targetX: x, targetZ: z, waitTimer: 0.8 + idx * 0.45, jumpAnim: 0 };
     });
     for (const gone of kept.values()) this.plazaGroup.remove(gone.refs.group);
@@ -1427,21 +1428,38 @@ export class MatchEngine {
     for (const ls of this.lobbedSpells) {
       this.scene.remove(ls.mesh);
       this.scene.remove(ls.reticle);
+      ls.reticle.geometry.dispose();
+      (ls.reticle.material as THREE.Material).dispose();
     }
     this.lobbedSpells = [];
     for (const rl of this.rollingLogs) {
       this.worldGroup.remove(rl.mesh);
     }
     this.rollingLogs = [];
-    for (const mn of this.minions) {
-      this.worldGroup.remove(mn.mesh);
-    }
+    for (const mn of this.minions) this.removeMinionMesh(mn.mesh);
+    this.gardens = [];
+    this.elements.clear();
+    this.luck.reset();
+    this.rings = undefined;
     this.minions = [];
     this.vfx.clear();
+    this.routes.clear();
+    this.openings.length = 0;
+    this.mineBounce = false;
+    this.trapNotice = '';
+    this.currentMap?.traps?.update(0, this.reducedMotion);
+    this.currentMap?.mineMixer?.stopAllAction();
+    this.treasureMarker = undefined;
+    this.waypoint = null;
+    this.guidance = undefined;
     this.squads = [];
     this.playerSquad = null;
     this.chests = [];
+    for (const boss of this.bosses) boss.special?.marker.material.dispose();
+    this.giants = [];
+    this.bosses = [];
     this.monsters = [];
+    this.camps = null;
     this.trees = [];
     this.loot = [];
     this.lootView.clear();
@@ -1451,7 +1469,7 @@ export class MatchEngine {
   private populateArenaWorld(map: ParsedWorldMap): void {
     // 1. Real Chest Slots from the 64x64 map with rarity colors (Common / Rare / Epic)!
     const chosenChests = map.chestSlots.length >= 10
-      ? map.chestSlots.slice(0, 24)
+      ? map.chestSlots
       : [
           { x: -18, z: -18, isInner: false },
           { x: 18, z: -18, isInner: false },
@@ -1476,7 +1494,7 @@ export class MatchEngine {
             : idx % 3 === 0
               ? 'rare'
               : 'common';
-      const c = createChestMesh(rarity);
+      const c = createChestMesh(rarity, map.theme.id);
       c.group.position.set(slot.x, 0, slot.z);
       c.group.rotation.y = Math.atan2(-slot.x, -slot.z);
       this.worldGroup.add(c.group);
@@ -1488,7 +1506,6 @@ export class MatchEngine {
         ready: true,
         respawnTimer: 0,
         mesh: c.group,
-        lid: c.lid,
         glowRing: c.glowRing,
       });
     });
@@ -1496,7 +1513,8 @@ export class MatchEngine {
     // 2. Choppable Trees (for Leñador)
     const treeSample = this.pickUniqueRandom(map.treeSlots, 22);
     treeSample.forEach((pos, idx) => {
-      const mesh = createTreeMesh(0.95 + (idx % 3) * 0.12, map.theme.treeLeafColors, CHOPPABLE_TREE_ALIAS[map.theme.id]);
+      const mesh = this.activeModifier === 'crystal_forest' && AssetLibrary.combatModel('crystalTree')
+        ? gardenProp('crystalTree', 4.1, 2.05) : createTreeMesh(0.95 + (idx % 3) * 0.12, map.theme.treeLeafColors, CHOPPABLE_TREE_ALIAS[map.theme.id]);
       mesh.position.set(pos.x, 0, pos.z);
       this.worldGroup.add(mesh);
       const treeHp = APK_NPC_LOOT.tree.hp ?? 225;
@@ -1514,9 +1532,13 @@ export class MatchEngine {
     });
 
     // 3. Monsters & Blue Loot Boxes + Official World-Specific 3D Bosses (all 7 worlds!)
+    const camps = new MonsterBatches(this.worldGroup);
+    this.camps = camps;
     let mId = 1;
-    const bossMeta = WORLD_BOSS_META[map.theme.id] ?? WORLD_BOSS_META.grasslands;
-    const addMonster = (kind: MonsterKind, x: number, z: number) => {
+    const bossMeta = this.activeModifier === 'deshielo'
+      ? {alias: 'boss_frost', name: 'Gigante de hielo'}
+      : WORLD_BOSS_META[map.theme.id] ?? WORLD_BOSS_META.grasslands;
+    const addMonster = (kind: MonsterKind, x: number, z: number, tier = 0) => {
       const stats: Record<
         MonsterKind,
         { hp: number; dmg: number; cd: number; r: number; coins: number; gems: number; label?: string }
@@ -1529,13 +1551,19 @@ export class MatchEngine {
         hatchling: { hp: 200, dmg: 0, cd: 99, r: 0.9, coins: 2, gems: 3 },
         golem: { hp: APK_NPC_LOOT.golem.hp ?? 6000, dmg: 165, cd: 1.25, r: 1.7, coins: APK_NPC_LOOT.golem.coins, gems: APK_NPC_LOOT.golem.gems, label: '🪨 GÓLEM DE GEMAS' },
         boss: { hp: APK_NPC_LOOT.boss.hp ?? 10000, dmg: 250, cd: 1.35, r: 2.4, coins: APK_NPC_LOOT.boss.coins, gems: APK_NPC_LOOT.boss.gems, label: bossMeta.name },
-        pinata: { hp: 1600, dmg: 0, cd: 99, r: 1.45, coins: 12, gems: 10 },
+        pinata: { hp: 0, dmg: 0, cd: 99, r: 1.15, coins: 0, gems: 0 },
         loot_goblin: { hp: 650, dmg: 40, cd: 1.4, r: 1.0, coins: 10, gems: 6 },
       };
       const st = stats[kind];
-      const mesh = createMonsterMesh(kind, kind === 'boss' ? bossMeta.alias : undefined);
+      const pinata = kind === 'pinata' ? new Pinata(tier) : undefined;
+      if (pinata) {
+        st.hp = pinata.spec.hp;
+        st.r = tier ? 1.8 : 1.15;
+      }
+      const motion = kind === 'boss' ? BossMotion.create(bossMeta.alias) : undefined;
+      const mesh = createMonsterMesh(kind, kind === 'boss' ? bossMeta.alias : undefined, pinata?.body ?? motion?.body);
       mesh.position.set(x, 0, z);
-      this.worldGroup.add(mesh);
+      if (motion || pinata || !camps.register(mesh)) this.worldGroup.add(mesh);
       this.monsters.push({
         id: `mon-${mId++}`,
         kind,
@@ -1554,11 +1582,19 @@ export class MatchEngine {
         alive: true,
         respawnTimer: 0,
         mesh,
+        pinata,
         customLabel: st.label,
       });
+      if (pinata?.tier) this.giants.push(this.monsters[this.monsters.length - 1]);
+      if (kind === 'boss') {
+        const boss = this.monsters[this.monsters.length - 1];
+        boss.special = new BossAttack(this.activeModifier === 'deshielo' ? 'snowpeak' : map.theme.id, motion);
+        this.bosses.push(boss);
+        this.worldGroup.add(boss.special.marker);
+      }
     };
 
-    // Place a juicy Blue Loot Box AND a guaranteed starter Common Chest near player spawn (classic 5-second opening!)
+    // Place a juicy Blue Loot Box AND a guaranteed starter chest near player spawn (classic 5-second opening!)
     map.playerSpawns.forEach((sp, spIdx) => {
       const towardCenterX = map.minePos.x - sp.x;
       const towardCenterZ = map.minePos.z - sp.z;
@@ -1570,23 +1606,22 @@ export class MatchEngine {
       if (isWalkableWorldPos(map, bx, bz)) {
         addMonster('crate', bx, bz);
       }
-      // Guarantee an immediately visible Common Chest right beside the player's opening lane!
+      // Guarantee an immediately visible chest right beside the player's opening lane!
       if (spIdx === 0) {
-        const cx = sp.x + nx * 8.5 - nz * 4.0;
-        const cz = sp.z + nz * 8.5 + nx * 4.0;
+        const near = this.navigator!.nearestWalkable(sp.x + nx * 8.5 - nz * 4, sp.z + nz * 8.5 + nx * 4);
+        const { x: cx, z: cz } = near;
         if (isWalkableWorldPos(map, cx, cz)) {
-          const c = createChestMesh('common');
+          const c = createChestMesh(this.chestPhase, map.theme.id);
           c.group.position.set(cx, 0, cz);
           this.worldGroup.add(c.group);
           this.chests.unshift({
             id: 'chest-starter-near',
-            rarity: 'common',
+            rarity: this.chestPhase,
             x: cx,
             z: cz,
             ready: true,
             respawnTimer: 0,
             mesh: c.group,
-            lid: c.lid,
             glowRing: c.glowRing,
           });
         }
@@ -1596,8 +1631,19 @@ export class MatchEngine {
     // Never spawn an attacker on a squad, a chest, or another encounter.
     const empty = (p: { x: number; z: number }) =>
       !map.playerSpawns.some(sp => Math.hypot(p.x - sp.x, p.z - sp.z) < 6) &&
-      !this.monsters.some(m => Math.hypot(p.x - m.x, p.z - m.z) < 2.5) &&
+      !this.monsters.some(m => Math.hypot(p.x - m.x, p.z - m.z) < (m.pinata?.tier ? 5 : 2.5)) &&
       !this.chests.some(c => Math.hypot(p.x - c.x, p.z - c.z) < 3);
+    if (this.activeModifier === 'pinata_party') {
+      // Reserve a walkable site in each quadrant before placing other camps.
+      for (let tier = 1; tier <= 4; tier++) {
+        const x = map.minePos.x + (tier <= 2 ? 9 : -9);
+        const z = map.minePos.z + (tier % 2 ? 9 : -9);
+        const spot = this.navigator!.nearestWalkable(x, z);
+        const p = empty(spot) ? spot : map.innerSpawns.filter(empty)
+          .sort((a,b) => Math.hypot(a.x-x,a.z-z) - Math.hypot(b.x-x,b.z-z))[0];
+        if (p) addMonster('pinata', p.x, p.z, tier);
+      }
+    }
     // High-density outer crates, slimes & skeletons (constant action every 2 seconds!)
     const outerPts = this.pickUniqueRandom(map.outerSpawns.filter(empty), 38);
     outerPts.forEach((p, idx) => {
@@ -1615,8 +1661,8 @@ export class MatchEngine {
 
     // Spells & Golden Turbo Boots scattered along lanes
     const spellSpots = this.pickUniqueRandom([...map.outerSpawns, ...map.innerSpawns].filter(empty), 10);
-    spellSpots.forEach((p) => {
-      const sp = SPELLS[Math.floor(this.rng() * SPELLS.length)].id;
+    spellSpots.forEach((p, index) => {
+      const sp = index === 0 ? 'barril' : SPELLS[Math.floor(this.rng() * SPELLS.length)].id;
       this.spawnLootItem(p.x, p.z, 'spell', sp);
     });
 
@@ -1642,6 +1688,10 @@ export class MatchEngine {
   }
 
   private spawnSquads(map: ParsedWorldMap): void {
+    if (this.online) {
+      this.spawnOnlineSquads(map);
+      return;
+    }
     const totalSquads = Math.min(map.playerSpawns.length, 1 + this.balance.botCount);
     const shuffledNames = this.pickUniqueRandom(BOT_NAMES, BOT_NAMES.length);
 
@@ -1657,6 +1707,7 @@ export class MatchEngine {
         z: sp.z,
         balance: this.balance,
       });
+      if (isPlayer) squad.outfits = this.profile.outfits;
       this.worldGroup.add(squad.ringGroup);
       this.squads.push(squad);
       if (isPlayer) {
@@ -1680,28 +1731,64 @@ export class MatchEngine {
   };
 
   /** Copies the simulation into the instanced batches (effects and pickups), once per drawn frame. */
+  private readonly shadowGroup = new THREE.Group();
+  private readonly heroShadows = new InstancePool(this.shadowGroup, CONTACT_SHADOW.geometry, CONTACT_SHADOW.material, { capacity: 96 });
+  private readonly shadowMatrix = new THREE.Matrix4();
+
+  /** The soft discs under the heroes on screen, all in one draw call. */
+  private syncHeroShadows(): void {
+    this.heroShadows.begin();
+    for (const sq of this.squads) {
+      for (const u of sq.units) {
+        const group = u.visuals.group;
+        const disc = group.userData.contactShadow as THREE.Mesh | undefined;
+        if (!disc) continue;
+        disc.visible = false;
+        if (!group.visible || !group.parent) continue;
+        group.updateMatrix();
+        disc.updateMatrix();
+        this.heroShadows.push(this.shadowMatrix.multiplyMatrices(group.matrix, disc.matrix));
+      }
+    }
+    this.heroShadows.end();
+  }
+
   private syncInstances(): void {
     this.refreshView();
+    this.syncHeroShadows();
+    this.camps?.sync(this.isInView);
+    const ps = this.playerSquad;
+    if (ps && this.currentMap) {
+      const mine = this.currentMap.minePos;
+      if (this.currentMap.mineModel) {
+        revealPlayer(this.currentMap.mineModel, Math.hypot(mine.x - ps.x, mine.z - ps.z - 1.4) < 5.2);
+      }
+      for (const chest of this.chests) {
+        const model = chest.mesh.getObjectByName('chest-body');
+        if (model) revealPlayer(model, chest.ready && Math.hypot(chest.x - ps.x, chest.z - ps.z - 0.8) < 2.45);
+      }
+      for (const t of this.trees) {
+        const canopy = t.mesh.children[1];
+        if (canopy?.userData.assetLibraryClone) {
+          revealPlayer(canopy, t.alive && Math.hypot(t.x - ps.x, t.z - ps.z - 1.45) < 2.25);
+        }
+      }
+    }
     this.vfx.sync(this.isInView);
     this.lootView.sync(this.loot, this.simTime, this.isInView, (id) => SPELL_BY_ID[id as SpellId].color, lootLifetime);
   }
 
-  private update(dt: number, elapsed: number): void {
-    this.frame += 1;
-    if (this.screen === 'playing') this.simTime += dt;
+  private update(dt: number, _elapsed: number): void {
     this.syncRenderSize();
-
-    if (this.pausedForScreenshot) {
-      return;
+    if (this.pausedForScreenshot || this.screen === 'paused' || this.screen === 'results') return;
+    this.frame += 1;
+    if (this.screen === 'playing') {
+      this.simTime += dt;
+      this.radarElapsed += dt;
     }
-
     const animDt = this.reducedMotion ? 0 : dt;
-
-    if (this.screen === 'paused') {
-      if (this.frameDirty) this.drawWorldOverlay();
-      return;
-    }
-
+    this.animationTime += animDt;
+    const elapsed = this.animationTime;
     updateAmbient(animDt, this.screen === 'plaza' ? null : this.playerSquad);
     if (this.currentMap && this.screen !== 'plaza') {
       this.currentMap.gemMineCrystal.rotation.y += animDt * (this.finalMinuteTriggered ? 3.5 : 1.2);
@@ -1711,22 +1798,18 @@ export class MatchEngine {
     if (this.screen === 'plaza') {
       if (this.plazaCovered || this.preparing) return;
       this.updatePlazaCamera(animDt, elapsed);
-      this.clearOverlayCanvas();
+      this.labels.clear();
       return;
     }
 
-    if (this.screen === 'results' || this.screen === 'prematch') {
-      if (this.screen === 'prematch') {
-        this.updateBattleCamera(animDt * 0.55);
-      }
+    if (this.screen === 'prematch') {
+      this.updateBattleCamera(animDt * 0.55);
       this.vfx.update(animDt * 0.25);
-      this.drawWorldOverlay();
       return;
     }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
-      this.drawWorldOverlay();
       return;
     }
 
@@ -1744,8 +1827,6 @@ export class MatchEngine {
         this.uiSyncAccum = 0;
         this.emitSnapshot();
       }
-      this.drawWorldOverlay();
-      this.drawMinimap();
       return;
     }
 
@@ -1786,21 +1867,29 @@ export class MatchEngine {
       const progress = 1 - this.remainingSeconds / Math.max(1, this.balance.finalMinuteSeconds);
       this.vineRadius = maxMapR - progress * (maxMapR - 13);
       this.currentMap?.setVineRadius(this.vineRadius);
+    }
 
+    // The mine modifier also works in survival, independently of the closing vines.
+    const superMine = this.activeModifier === 'super_gem_mine';
+    const regularFinale = this.finalMinuteTriggered && this.balance.gameMode !== 'showdown'
+      && this.activeModifier !== 'angry_vines';
+    if (superMine || regularFinale) {
       this.gemMineEruptTimer -= dt;
       if (this.gemMineEruptTimer <= 0) {
-        this.gemMineEruptTimer = this.activeModifier === 'super_gem_mine' ? 1.5 : 2.4;
-        const burst = this.activeModifier === 'lluvia_gemas' || this.activeModifier === 'super_gem_mine' ? 9 : 5;
-        this.spawnLootBurst(mineX, mineZ, 'gem', burst, 9.5);
+        const finale = this.finalMinuteTriggered;
+        this.gemMineEruptTimer = !finale ? 3.2 : superMine ? 1.5 : 2.4;
+        const burst = !finale ? 6 : this.activeModifier === 'lluvia_gemas' || superMine ? 9 : 5;
+        const mixer = this.currentMap?.mineMixer;
+        const clip = AssetLibrary.propClip('gemmine', this.mineBounce ? 'active_bounce' : 'active');
+        if (mixer && clip && !this.reducedMotion) {
+          mixer.stopAllAction();
+          const action = mixer.clipAction(clip);
+          action.clampWhenFinished = true;
+          action.reset().setLoop(THREE.LoopOnce, 1).play();
+          this.mineBounce = true;
+        }
+        this.spawnLootBurst(mineX, mineZ, 'gem', burst, finale ? 9.5 : 8.8);
         this.vfx.spawnRing(mineX, mineZ, '#34d399', 2, 11, 0.5);
-      }
-    } else if (this.activeModifier === 'super_gem_mine' && this.matchElapsed > 12) {
-      // Modifier: Súper Mina de Gemas erupts throughout the ENTIRE match!
-      this.gemMineEruptTimer -= dt;
-      if (this.gemMineEruptTimer <= 0) {
-        this.gemMineEruptTimer = 3.2;
-        this.spawnLootBurst(mineX, mineZ, 'gem', 6, 8.8);
-        this.vfx.spawnRing(mineX, mineZ, '#22c55e', 1.8, 10, 0.45);
       }
     }
 
@@ -1812,7 +1901,7 @@ export class MatchEngine {
         const spots = this.currentMap.innerSpawns.length > 0 ? this.currentMap.innerSpawns : this.currentMap.outerSpawns;
         const pt = spots[Math.floor(this.rng() * spots.length)] ?? { x: 0, z: 8 };
         this.vfx.spawnRing(pt.x, pt.z, '#f97316', 1.2, 7.5, 0.55);
-        this.vfx.spawnSparks(pt.x, 1.5, pt.z, '#facc15', 16, this.rng);
+        this.vfx.spawnSparks(pt.x, 1.5, pt.z, '#facc15', 16, this.fxr);
         const golemMesh = createMonsterMesh('golem');
         golemMesh.position.set(pt.x, 0, pt.z);
         this.worldGroup.add(golemMesh);
@@ -1843,12 +1932,48 @@ export class MatchEngine {
       }
     }
 
+    this.currentMap?.traps?.update(this.matchElapsed, this.reducedMotion);
     this.updateRollingLogs(dt);
     this.updateSquads(dt, elapsed);
+    this.updateRoutes(dt);
+    if (this.activeModifier === 'feast' && this.currentMap &&
+      Math.floor(this.matchElapsed / 15) > Math.floor((this.matchElapsed - dt) / 15)) {
+      const map = this.currentMap;
+      const spots = [...map.innerSpawns, ...map.outerSpawns].filter(p => !this.insideVines(p.x, p.z, 3));
+      const wave = this.pickUniqueRandom(spots, Math.min(9, spots.length));
+      if (wave.length < 3) {
+        for (let i = 0; i < 3; i++) {
+          const angle = i * Math.PI * 2 / 3;
+          wave.push({ x: map.minePos.x + Math.cos(angle) * 5, z: map.minePos.z + Math.sin(angle) * 5 });
+        }
+      }
+      wave.forEach((p, i) => this.spawnLootItem(p.x, p.z, FOODS[i % 3]));
+    }
     this.updateAlliedMinions(dt);
+    if (this.navigator && (this.elements.ovens.length || this.elements.spirits.length)) {
+      this.elements.update(dt, this.navigator, this.squads, this.monsters,
+        (s, x, z) => this.moveOnGround(s, x, z),
+        (owner, x, z) => {
+          const heat = SPELL_BY_ID.horno;
+          this.applyAreaDamage(owner, x, z, heat.radius, heat.damage, .8, heat.color);
+        });
+    }
+    this.updatePropAnimations(dt);
+    if (this.rings) {
+      const spawned = this.rings.update(this.matchElapsed, this.squads, this.reducedMotion, owner => {
+        this.vfx.spawnRing(owner.x, owner.z, '#ffdc35', 1, 5, .45);
+        this.pushKillFeed(owner.name + ' · Anillo +' + rules.value, '#ffe45d');
+        if (owner.isPlayer) {
+          this.sound.keyPickup();
+          this.vfx.spawnFloatingText(owner.x, 3.6, owner.z, '+' + rules.value + ' GEMAS', '#ffe45d', 1.3);
+        }
+      });
+      if (spawned) this.pushKillFeed('¡Anillo en la mina!', '#ffe45d');
+    }
     this.updateChests(dt);
     this.updateMonsters(dt, elapsed);
     this.updateTrees(dt);
+    this.updateGardens(dt);
     this.updateLoot(dt);
     this.updateLobbedSpells(dt);
     this.updateProjectiles(dt);
@@ -1872,8 +1997,6 @@ export class MatchEngine {
       return;
     }
 
-    this.drawWorldOverlay();
-    this.drawMinimap();
 
     this.uiSyncAccum += dt;
     if (this.uiSyncAccum >= 0.1) {
@@ -1898,6 +2021,10 @@ export class MatchEngine {
         }
       }
       this.showcaseUnit.mixer?.update(dt);
+      if (this.showcaseAlly) {
+        this.showcaseAlly.body.rotation.y = this.showcaseUnit.group.rotation.y - .35;
+        this.showcaseAlly.motion.tick(dt, false);
+      }
       return;
     }
 
@@ -1907,39 +2034,7 @@ export class MatchEngine {
     this.camera.position.set(sway, 12.8 * zoom, 17.5 * zoom);
     this.camera.lookAt(0, 1.3, -2.5);
 
-    for (const pu of this.plazaUnits) {
-      pu.refs.mixer?.update(dt);
-      let jumpY = 0;
-      if (pu.jumpAnim > 0) {
-        pu.jumpAnim = Math.max(0, pu.jumpAnim - dt * 2.2);
-        jumpY = Math.sin(pu.jumpAnim * Math.PI) * 1.45;
-        pu.refs.setAnimState?.('attack', 1.25);
-        pu.refs.group.position.set(pu.x, jumpY, pu.z);
-        continue;
-      }
-      const dx = pu.targetX - pu.x;
-      const dz = pu.targetZ - pu.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 0.3) {
-        const spd = 2.4;
-        pu.x += (dx / dist) * spd * dt;
-        pu.z += (dz / dist) * spd * dt;
-        pu.refs.group.position.set(pu.x, 0, pu.z);
-        pu.refs.group.rotation.y = Math.atan2(dx, dz);
-        pu.refs.setAnimState?.('run', 0.9);
-      } else {
-        pu.refs.group.position.set(pu.x, 0, pu.z);
-        pu.refs.setAnimState?.('idle', 1);
-        pu.waitTimer -= dt;
-        if (pu.waitTimer <= 0) {
-          pu.waitTimer = 2.2 + this.plazaRng() * 3.5;
-          const a = this.plazaRng() * Math.PI * 2;
-          const r = 2.5 + this.plazaRng() * 5.8;
-          pu.targetX = Math.cos(a) * r;
-          pu.targetZ = Math.sin(a) * r;
-        }
-      }
-    }
+    strollPlaza(this.plazaUnits, dt, this.plazaRng);
   }
 
   private updateBattleCamera(dt: number): void {
@@ -1970,92 +2065,87 @@ export class MatchEngine {
     this.cameraPos.y += (height - this.cameraPos.y) * lerp;
     this.cameraPos.z += (this.cameraTarget.z + zBack - this.cameraPos.z) * lerp;
 
-    // Keep tight directional sun shadow frustum centered on player (texel-snapped to prevent shadow jitter!)
-    // The steps follow the shadow map's own axes: any other grid makes every shadow edge shimmer while moving.
-    const shadowCam = this.sunLight.shadow.camera;
-    const { shadowFitRight: right, shadowFitUp: up } = this;
-    const stepX = (shadowCam.right - shadowCam.left) / this.sunLight.shadow.mapSize.x;
-    const stepY = (shadowCam.top - shadowCam.bottom) / this.sunLight.shadow.mapSize.y;
-    const along = Math.round(this.cameraTarget.dot(right) / stepX) * stepX;
-    const across = Math.round(this.cameraTarget.dot(up) / stepY) * stepY;
-    // Solve for the ground point (y = 0) with those two light-space coordinates.
-    const det = right.x * up.z - right.z * up.x;
-    const sx = (along * up.z - across * right.z) / det;
-    const sz = (across * right.x - along * up.x) / det;
-    this.sunLight.position.set(sx + 20, 44, sz + 24);
-    this.sunLight.target.position.set(sx, 0, sz);
-    this.sunLight.target.updateMatrixWorld();
-
     let shakeX = 0;
     let shakeZ = 0;
     if (this.cameraShake > 0.01) {
-      shakeX = (this.rng() - 0.5) * this.cameraShake;
-      shakeZ = (this.rng() - 0.5) * this.cameraShake;
+      shakeX = (this.fxr() - 0.5) * this.cameraShake;
+      shakeZ = (this.fxr() - 0.5) * this.cameraShake;
       this.cameraShake *= Math.exp(-13 * dt);
     }
 
     this.camera.position.set(this.cameraPos.x + shakeX, this.cameraPos.y, this.cameraPos.z + shakeZ);
     this.camera.lookAt(this.cameraTarget.x, 0.5, this.cameraTarget.z);
-    this.fitShadowToView(sx, sz);
+    this.sun.follow(this.camera, this.cameraTarget);
   }
 
-  /**
-   * PERF: shrink the sun's shadow frustum from a fixed 56x56 m square to the ground area the camera can
-   * actually see (in light space, plus a margin). The shadow pass was ~80% of all draw calls; fewer
-   * casters in the frustum = fewer draws, and the same 2048 map now covers ~3x less area (sharper).
-   */
-  private fitShadowToView(targetX: number, targetZ: number): void {
-    const cam = this.camera;
-    cam.updateMatrixWorld();
-    const right = this.shadowFitRight;
-    const up = this.shadowFitUp;
-    const ray = this.shadowFitRay;
-    const hit = this.shadowFitHit;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < 4; i++) {
-      ray.set(i === 0 || i === 3 ? -1 : 1, i < 2 ? -1 : 1, 0.5).unproject(cam).sub(cam.position).normalize();
-      if (ray.y > -0.05) ray.y = -0.05; // never let a corner ray run off to the horizon
-      for (const h of MatchEngine.SHADOW_FIT_HEIGHTS) {
-        const t = (h - cam.position.y) / ray.y;
-        hit.copy(ray).multiplyScalar(t).add(cam.position);
-        hit.x -= targetX;
-        hit.y = h;
-        hit.z -= targetZ;
-        const lx = hit.dot(right);
-        const ly = hit.dot(up);
-        if (lx < minX) minX = lx;
-        if (lx > maxX) maxX = lx;
-        if (ly < minY) minY = ly;
-        if (ly > maxY) maxY = ly;
-      }
+  private updateRoutes(dt: number): void {
+    const ps = this.playerSquad;
+    if (this.waypoint && ps && Math.hypot(ps.x - this.waypoint.x, ps.z - this.waypoint.z) < 2) {
+      this.waypoint = null;
+      this.vfx.spawnRing(ps.x, ps.z, '#77efff', .5, 3, .45);
     }
-    // Margin covers camera lag/shake; 2 m quantisation keeps the texel size stable between frames.
-    const m = 3;
-    const q = 2;
-    const left = Math.max(-28, Math.floor((minX - m) / q) * q);
-    const rightB = Math.min(28, Math.ceil((maxX + m) / q) * q);
-    const bottom = Math.max(-28, Math.floor((minY - m) / q) * q);
-    const top = Math.min(28, Math.ceil((maxY + m) / q) * q);
-    const sc = this.sunLight.shadow.camera;
-    if (sc.left !== left || sc.right !== rightB || sc.top !== top || sc.bottom !== bottom) {
-      sc.left = left;
-      sc.right = rightB;
-      sc.top = top;
-      sc.bottom = bottom;
-      sc.updateProjectionMatrix();
+    for (const [sq, route] of this.routes) {
+      if (!sq.alive) continue;
+      const reward = route.update(sq, this.vineRadius, dt);
+      if (reward) this.rewardDig(sq, reward);
+      if (sq.isPlayer) this.treasureMarker?.sync(route, this.animationTime, dt, reward);
     }
   }
 
-  private resetShadowFrustum(): void {
-    const sc = this.sunLight.shadow.camera;
-    sc.left = -28;
-    sc.right = 28;
-    sc.top = 28;
-    sc.bottom = -28;
-    sc.updateProjectionMatrix();
+  private rewardDig(sq: Squad, { item, at, bonus }: DigReward): void {
+    const gems = (bonus ? 4 : 0) + (item === 'gemRing' ? 12 : 0);
+    sq.gems += gems;
+    let label: string;
+    if (item === 'goldenHeart') {
+      for (const unit of sq.units) unit.hp = unit.maxHp;
+      label = '¡VIDA AL MÁXIMO!';
+    } else if (item === 'gemRing') {
+      sq.boots = sq.maxBoots;
+      label = '¡TURBO LLENO!';
+    } else {
+      sq.fusionKeys++;
+      label = '¡LLAVE DE FUSIÓN!';
+    }
+    // The main prize is personal. Anyone nearby can contest the scattered coins.
+    this.spawnLootBurst(at.x, at.z, 'coin', 5, 3.2);
+    this.vfx.spawnSparks(at.x, 1, at.z, '#ffcb28', 18, this.fxr);
+    this.vfx.spawnRing(at.x, at.z, '#ffed81', .3, 5, .55);
+    if (!sq.isPlayer) return;
+    if (item === 'fusionKey') this.sound.keyPickup();
+    else this.sound.heroAbility('penny');
+    this.vfx.spawnFloatingText(at.x, 3.4, at.z, label + (gems ? ' +' + gems + ' 💎' : ''), '#ffdf58', 1.4);
+  }
+
+  private trapAt(point: { x: number; z: number }): TrapKind | null {
+    const map = this.currentMap;
+    if (!map?.traps) return null;
+    const { tx, ty } = worldToTile(point.x, point.z, map.width, map.height);
+    return map.trapGrid[ty]?.[tx] ? map.traps.kind : null;
+  }
+
+  private applyTrap(sq: Squad, dt: number): void {
+    const kind = this.trapAt(sq);
+    if (!kind) {
+      if (sq.isPlayer) this.trapNotice = '';
+      return;
+    }
+    const state = trapState(kind, this.matchElapsed);
+    const notice = state === 'warning' ? '¡SAL DE LA PLACA!' : state === 'active'
+      ? kind === 'sand' && sq.turboActive ? '' : trapInfo[kind].label : '';
+    if (sq.isPlayer && notice !== this.trapNotice) {
+      this.trapNotice = notice;
+      if (notice) this.vfx.spawnFloatingText(sq.x, 3.1, sq.z, notice, state === 'warning' ? '#fff282' : '#ff9878', 1.1);
+    }
+    if (state !== 'active' || kind === 'sand') return;
+    const rate = kind === 'fire' ? .16 : .12;
+    for (const unit of sq.units) {
+      unit.hp -= unit.maxHp * rate * dt;
+      unit.hitFlashTimer = Math.max(unit.hitFlashTimer, .055);
+    }
+    if (Math.floor(this.matchElapsed * 4) !== Math.floor((this.matchElapsed - dt) * 4)) {
+      this.vfx.spawnSparks(sq.x, .7, sq.z, '#ff9641', 4, this.fxr);
+    }
+    this.cleanupDeadUnits(sq, null, undefined, kind);
   }
 
   // ===== Squad Simulation =====
@@ -2064,8 +2154,10 @@ export class MatchEngine {
     const map = this.currentMap;
     const worldView = {
       squads: this.squads,
+      rings: this.rings?.ground,
       chests: this.chests,
       monsters: this.monsters,
+      gardens: this.gardens,
       trees: this.trees,
       loot: this.loot,
       vineRadius: this.vineRadius,
@@ -2085,17 +2177,26 @@ export class MatchEngine {
       let moveZ = 0;
       let wantTurbo = false;
 
-      if (sq.isPlayer) {
-        const kb = this.readKeyboardVector();
-        moveX = Math.abs(this.stickX) > 0.08 ? this.stickX : kb.x;
-        moveZ = Math.abs(this.stickZ) > 0.08 ? this.stickZ : kb.z;
-        wantTurbo =
-          this.turboButtonHeld ||
-          this.keys.has('Space') ||
-          this.keys.has('ShiftLeft') ||
-          this.keys.has('ShiftRight');
+      if (sq.human) {
+        // Online: every human squad, ours included, moves from the server frames.
+        moveX = sq.netX ?? 0;
+        moveZ = sq.netZ ?? 0;
+        wantTurbo = !!sq.netTurbo;
+
+      } else if (sq.isPlayer) {
+        ({ x: moveX, z: moveZ, turbo: wantTurbo } = this.input.intent());
       } else {
-        const botIntent = computeBotIntent(sq, worldView, dt, this.rng);
+        const botIntent = computeBotIntent(sq, worldView, dt, this.rng, this.routes.get(sq)?.target);
+        const delay = this.balance.botDifficulty === 'normal' ? 1.15 : this.balance.botDifficulty === 'top1' ? 0.35 : 0.72;
+        for (const boss of this.bosses) {
+          const escape = boss.special?.dodge(sq, delay);
+          if (!escape) continue;
+          botIntent.moveX = escape.x;
+          botIntent.moveZ = escape.z;
+          botIntent.goal = undefined;
+          botIntent.turbo = sq.boots > 0.45;
+          break;
+        }
         moveX = botIntent.moveX;
         moveZ = botIntent.moveZ;
         if (this.navigator && (moveX || moveZ)) {
@@ -2112,20 +2213,21 @@ export class MatchEngine {
         }
       }
 
+      const surface = this.trapAt(sq);
+      if (!sq.isPlayer && !sq.human && surface && sq.boots > .15 && trapState(surface, this.matchElapsed) !== 'idle') {
+        wantTurbo = true;
+        if (surface !== 'sand' && !moveX && !moveZ && map) {
+          const escape = this.navigator?.direction(sq.id, sq.x, sq.z, map.minePos.x, map.minePos.z);
+          if (escape) { moveX = escape.x; moveZ = escape.z; }
+        }
+      }
       const len = Math.hypot(moveX, moveZ);
       if (len > 1) {
         moveX /= len;
         moveZ /= len;
       }
-      const wasMoving = sq.isMoving;
+      // Moving interrupts fire but never resets the weapon cooldown.
       sq.isMoving = len > 0.12;
-
-      // RAZOR-SHARP STUTTER-STEP: the instant you stop moving, prime every unit to strike immediately (0.06s)!
-      if (wasMoving && !sq.isMoving) {
-        for (const u of sq.units) {
-          if (u.attackTimer > 0.08) u.attackTimer = 0.06;
-        }
-      }
 
       // Real map tall-grass detection!
       sq.inGrass = map ? isTallGrassWorldPos(map, sq.x, sq.z) : false;
@@ -2165,7 +2267,7 @@ export class MatchEngine {
             const dmg = Math.round(mu.damage * 2.4);
             this.applyAreaDamage(sq, mu.x, mu.z, radius, dmg, 4.6, '#f59e0b');
             this.vfx.spawnRing(mu.x, mu.z, '#fbbf24', 0.8, radius + 0.5, 0.42);
-            this.vfx.spawnSparks(mu.x, 0.9, mu.z, '#d97706', 12, this.rng);
+            this.vfx.spawnSparks(mu.x, 0.9, mu.z, '#d97706', 12, this.fxr);
           }
           if (sq.isPlayer) {
             this.cameraShake = 0.4;
@@ -2188,6 +2290,7 @@ export class MatchEngine {
 
       // Compute speed (Max permanent squad aura!)
       let speed = this.balance.baseMoveSpeed;
+      if (surface === 'sand' && !sq.turboActive) speed *= .55;
       if (maxUnit) speed *= maxUnit.fused ? 1.28 : 1.18;
       if (sq.turboActive) speed *= this.balance.turboSpeedMultiplier;
       if (hasJinete && sq.inGrass) speed *= this.balance.grassJineteSpeedBonus;
@@ -2215,10 +2318,11 @@ export class MatchEngine {
       }
 
       if (sq.isMoving) {
-        sq.facingX = moveX;
-        sq.facingZ = moveZ;
+        const strength = Math.min(1, len);
+        sq.facingX = moveX / strength;
+        sq.facingZ = moveZ / strength;
         if (sq.turboActive && this.turboDustAccum > 0.09) {
-          this.vfx.spawnSparks(sq.x, 0.35, sq.z, '#fde047', 1, this.rng);
+          this.vfx.spawnSparks(sq.x, 0.35, sq.z, '#fde047', 1, this.fxr);
           this.vfx.spawnPuff(sq.x - moveX * 0.8, 0.25, sq.z - moveZ * 0.8, 0.6, '#f6ead0', '#d9c9a8', 0.8, 0.4);
         }
       }
@@ -2243,6 +2347,10 @@ export class MatchEngine {
         sq.vineExposureSec = Math.max(0, sq.vineExposureSec - dt * 2);
       }
 
+      if (map?.traps) {
+        this.applyTrap(sq, dt);
+        if (!sq.alive) continue;
+      }
       this.updateSquadPassiveHealing(sq, dt);
 
       // Combat targeting (instant stop-to-attack + 120° facing preference!)
@@ -2281,8 +2389,8 @@ export class MatchEngine {
 
         // AUTHENTIC FastMoveToEnemy (200% speed melee lunge!):
         // When stopped and targeting an enemy/monster/tree, MELEE units physically dash up to the target!
-        let desiredX = sq.x + u.targetOffsetX;
-        let desiredZ = sq.z + u.targetOffsetZ;
+        let desiredX = sq.x + u.targetOffsetX * sq.facingZ + u.targetOffsetZ * sq.facingX;
+        let desiredZ = sq.z - u.targetOffsetX * sq.facingX + u.targetOffsetZ * sq.facingZ;
         let lungingToTarget = false;
         if (
           !sq.isMoving &&
@@ -2290,7 +2398,8 @@ export class MatchEngine {
           !u.def.isRanged &&
           (combatTarget.kind !== 'tree' || u.heroId === 'greg')
         ) {
-          const fanAngle = (ui / Math.max(1, sq.units.length)) * Math.PI * 2;
+          const fanAngle = Math.atan2(sq.z - combatTarget.z, sq.x - combatTarget.x)
+            + ((ui + 0.5) / sq.units.length - 0.5) * Math.PI;
           const standoff = combatTarget.kind === 'monster' ? combatTarget.monster.radius + 0.9 : 1.35;
           desiredX = combatTarget.x + Math.cos(fanAngle) * standoff;
           desiredZ = combatTarget.z + Math.sin(fanAngle) * standoff;
@@ -2306,7 +2415,7 @@ export class MatchEngine {
         if (u.heroId === 'miner' && sq.turboActive) {
           leapY = -1.15;
           if (this.turboDustAccum > 0.09) {
-            this.vfx.spawnSparks(u.x, 0.25, u.z, '#b45309', 2, this.rng);
+            this.vfx.spawnSparks(u.x, 0.25, u.z, '#b45309', 2, this.fxr);
           }
         } else if (u.leapAnim > 0) {
           u.leapAnim = Math.max(0, u.leapAnim - dt * 2.8);
@@ -2539,8 +2648,8 @@ export class MatchEngine {
       const chopDmg = Math.round(gregTreeDps * u.attackCooldown * (u.fused ? 2.0 : 1.0));
       target.tree.hp -= chopDmg;
       target.tree.wobble = 1.0;
-      if (sq.isPlayer) this.sound.chop();
-      this.vfx.spawnSparks(target.tree.x, 1.4, target.tree.z, '#92400e', 4, this.rng);
+      if (sq.isPlayer) this.sound.chop(this.activeModifier === 'crystal_forest', target.tree.hp <= 0);
+      this.vfx.spawnSparks(target.tree.x, 1.4, target.tree.z, '#92400e', 4, this.fxr);
       if (target.tree.hp <= 0) {
         target.tree.alive = false;
         target.tree.mesh.visible = false;
@@ -2581,7 +2690,7 @@ export class MatchEngine {
       knockback = 4.0;
       this.vfx.spawnRing(target.x, target.z, '#3b82f6', 0.9, splash + 0.5, 0.42);
       this.vfx.spawnRing(target.x, target.z, '#fde047', 0.5, splash * 0.75, 0.3);
-      this.vfx.spawnSparks(target.x, 1.0, target.z, '#60a5fa', 12, this.rng);
+      this.vfx.spawnSparks(target.x, 1.0, target.z, '#60a5fa', 12, this.fxr);
       if (sq.isPlayer) {
         this.cameraShake = 0.35;
         this.sound.heroAbility('primo');
@@ -2596,7 +2705,7 @@ export class MatchEngine {
       splash = u.fused ? 4.8 : 3.8;
       knockback = 4.2;
       this.vfx.spawnRing(target.x, target.z, '#f59e0b', 0.9, splash + 0.6, 0.44);
-      this.vfx.spawnSparks(target.x, 1.2, target.z, '#fde047', 14, this.rng);
+      this.vfx.spawnSparks(target.x, 1.2, target.z, '#fde047', 14, this.fxr);
       if (sq.isPlayer) {
         this.cameraShake = 0.4;
         this.sound.heroAbility('barbarianking');
@@ -2620,7 +2729,7 @@ export class MatchEngine {
       splash = u.fused ? 5.2 : 4.4;
       knockback = 4.6;
       this.vfx.spawnRing(target.x, target.z, '#a855f7', 1.0, splash + 0.6, 0.45);
-      this.vfx.spawnSparks(target.x, 1.1, target.z, '#c084fc', 14, this.rng);
+      this.vfx.spawnSparks(target.x, 1.1, target.z, '#c084fc', 14, this.fxr);
       if (sq.isPlayer) {
         this.cameraShake = 0.42;
         this.sound.heroAbility('frank');
@@ -2636,6 +2745,7 @@ export class MatchEngine {
         const spread = (k - 2.5) * 0.085;
         const ang = baseAngle + spread;
         this.vfx.spawnProjectile({
+          shooter: u.heroId,
           ownerSquadId: sq.id,
           x: u.x,
           y: 1.2,
@@ -2664,6 +2774,7 @@ export class MatchEngine {
         const spread = (k - 2) * 0.16;
         const ang = baseAngle + spread;
         this.vfx.spawnProjectile({
+          shooter: u.heroId,
           ownerSquadId: sq.id,
           x: u.x,
           y: 1.2,
@@ -2696,6 +2807,7 @@ export class MatchEngine {
         const spread = (k - 2) * 0.2;
         const ang = baseAngle + spread;
         this.vfx.spawnProjectile({
+          shooter: u.heroId,
           ownerSquadId: sq.id,
           x: u.x,
           y: 1.25,
@@ -2730,6 +2842,7 @@ export class MatchEngine {
         const ox = (this.rng() - 0.5) * rad * 1.4;
         const oz = (this.rng() - 0.5) * rad * 1.4;
         this.vfx.spawnProjectile({
+          shooter: u.heroId,
           ownerSquadId: sq.id,
           x: target.x + ox * 0.3,
           y: 8.5 + k * 0.5,
@@ -2883,6 +2996,7 @@ export class MatchEngine {
         const baseAngle = Math.atan2(target.z - u.z, target.x - u.x) + spread;
         const dist = Math.hypot(target.x - u.x, target.z - u.z);
         this.vfx.spawnProjectile({
+          shooter: u.heroId,
           ownerSquadId: sq.id,
           x: u.x,
           y: 1.15,
@@ -2934,7 +3048,7 @@ export class MatchEngine {
     color: string,
   ): void {
     this.vfx.spawnRing(cx, cz, color, 0.5, radius, 0.34);
-    this.vfx.spawnSparks(cx, 1.1, cz, color, 9, this.rng);
+    this.vfx.spawnSparks(cx, 1.1, cz, color, 9, this.fxr);
 
     for (const m of this.monsters) {
       if (!m.alive) continue;
@@ -2957,24 +3071,49 @@ export class MatchEngine {
 
   private damageMonster(attacker: Squad, m: MonsterEntity, damage: number, fxColor: string): void {
     if (!m.alive) return;
+    if (m.special?.recovery) damage = Math.round(damage * 1.5);
+    if (m.pinata && damage > 0) {
+      m.pinata.strike(this.rng, (kind, count) => this.spawnLootBurst(m.x, m.z, kind, count, 3));
+    }
     m.hp -= damage;
     m.squash = 1;
-    this.vfx.spawnSparks(m.x, 1.1, m.z, fxColor, 3, this.rng);
+    this.vfx.spawnSparks(m.x, 1.1, m.z, fxColor, 3, this.fxr);
     if (attacker.isPlayer) {
-      this.vfx.spawnDamage(m.x + (this.rng() - 0.5) * 0.8, 2.0, m.z, damage, '#fef08a', 0.9);
+      this.vfx.spawnDamage(m.x + (this.fxr() - 0.5) * 0.8, 2.0, m.z, damage, '#fef08a', 0.9);
     }
 
     if (m.hp <= 0) {
       m.alive = false;
+      m.special?.reset();
       m.mesh.visible = false;
       this.vfx.spawnPoof(m.x, m.z, Math.min(2.4, 0.6 + m.radius * 0.5));
-      m.respawnTimer = m.kind === 'boss' ? 36 : m.kind === 'golem' ? 26 : 16;
-      if (attacker.isPlayer) this.matchMonstersBusted += 1;
+      m.respawnTimer = m.pinata ? (m.pinata.tier ? 40 : 10) : m.kind === 'boss' ? 36 : m.kind === 'golem' ? 26 : 16;
+      if (attacker.isPlayer) {
+        this.matchMonstersBusted += 1;
+        const species = this.activeModifier === 'deshielo' && m.kind === 'boss' ? undefined : book.find(q => q.kind === m.kind && (!q.world || q.world === this.currentMap?.theme.id));
+        if (species) {
+          const id = species.id;
+          const count = (this.roundBook[id] ?? 0) + 1;
+          this.roundBook[id] = count;
+          const total = (this.profile.monsters[id] ?? 0) + count;
+          const step = milestone(id, total - 1);
+          if (step.reward && total === step.target) {
+            this.vfx.spawnFloatingText(m.x, 4.2, m.z, 'LIBRO +' + step.reward, '#82ffef', 1.6);
+          }
+        }
+      }
       const gemMult = this.activeModifier === 'lluvia_gemas' ? 2 : 1;
       this.spawnLootBurst(m.x, m.z, 'coin', m.coinsDrop);
       this.spawnLootBurst(m.x, m.z, 'gem', m.gemsDrop * gemMult);
       // Blue Loot Boxes (loot_sets.csv Box): ALWAYS pop 2 Turbo Boots + Coins!
       if (m.kind === 'crate') {
+        if (attacker.isPlayer) this.sound.crateBreak();
+        if (this.activeModifier === 'feast') {
+          const missing = FOODS.filter(food => !attacker.menu.has(food));
+          this.spawnLootItem(m.x, m.z, missing[Math.floor(this.rng() * missing.length)]);
+        }
+        if (this.activeModifier === 'deshielo') this.spawnLootItem(m.x, m.z, 'spell', 'horno');
+        if (this.activeModifier === 'artilleria') this.spawnLootItem(m.x, m.z, 'spell', 'canon');
         const bootCount = Math.max(1, APK_NPC_LOOT.crate.turbo);
         for (let b = 0; b < bootCount; b++) {
           this.spawnLootItem(m.x + (b - 0.5) * 0.9, m.z + (b % 2) * 0.4, 'boot');
@@ -2984,9 +3123,10 @@ export class MatchEngine {
           this.healSquad(attacker, 180);
         }
       }
-      if (m.kind === 'pinata') {
-        this.spawnLootItem(m.x + 0.6, m.z, 'boot');
-        this.spawnLootItem(m.x - 0.6, m.z, 'boot');
+      if (m.pinata) {
+        m.pinata.burst((kind, count) => this.spawnLootBurst(m.x, m.z, kind, count, m.pinata!.tier ? 7 : 3));
+        this.vfx.spawnSparks(m.x, 1.8, m.z, '#ff42a4', 15, this.fxr);
+        this.vfx.spawnSparks(m.x, 2.4, m.z, '#54faff', 12, this.fxr);
         this.vfx.spawnRing(m.x, m.z, '#f43f5e', 1.0, 5.5, 0.45);
         if (attacker.isPlayer) {
           this.sound.chestOpen();
@@ -2999,6 +3139,11 @@ export class MatchEngine {
       // MORTIS: Resurrects defeated monsters as 3D allied minions fighting for your squad!
       if (m.kind !== 'crate' && m.kind !== 'pinata' && squadHasHero(attacker, 'mortis')) {
         this.spawnAlliedMinion(attacker, 'undead', m.x, m.z);
+      }
+      if (m.kind === 'boss') {
+        if (attacker.isPlayer && this.activeModifier !== 'deshielo') this.huntGoals.add('defeat');
+        this.spawnLootItem(m.x, m.z, 'fusionKey');
+        this.vfx.spawnRing(m.x, m.z, '#df74ff', 0.8, 4.8, 0.7);
       }
       if (m.kind === 'boss' || m.kind === 'golem') {
         if (squadHasHero(attacker, 'bandit')) {
@@ -3016,7 +3161,7 @@ export class MatchEngine {
   }
 
   /** Pushes a whole squad away. Area attacks call it once per squad, not once per hero they hit. */
-  private knockBack(attacker: Squad, victim: Squad, strength: number): void {
+  private knockBack(attacker: { x: number; z: number }, victim: Squad, strength: number): void {
     if (strength <= 0) return;
     const dx = victim.x - attacker.x;
     const dz = victim.z - attacker.z;
@@ -3036,12 +3181,12 @@ export class MatchEngine {
     if (!victimSquad.alive || unit.hp <= 0) return;
     unit.hp -= damage;
     unit.hitFlashTimer = 0.14;
-    this.vfx.spawnSparks(unit.x, 1.1, unit.z, fxColor, 4, this.rng);
+    this.vfx.spawnSparks(unit.x, 1.1, unit.z, fxColor, 4, this.fxr);
 
     this.knockBack(attacker, victimSquad, knockback);
 
     if (attacker.isPlayer) {
-      this.vfx.spawnDamage(unit.x + (this.rng() - 0.5) * 0.6, 2.0, unit.z, damage, '#fb7185', 0.95);
+      this.vfx.spawnDamage(unit.x + (this.fxr() - 0.5) * 0.6, 2.0, unit.z, damage, '#fb7185', 0.95);
     }
 
     if (unit.hp <= 0) {
@@ -3049,7 +3194,8 @@ export class MatchEngine {
     }
   }
 
-  private cleanupDeadUnits(victimSquad: Squad, killer: Squad | null, monster?: MonsterEntity): void {
+  private cleanupDeadUnits(victimSquad: Squad, killer: Squad | null, monster?: MonsterEntity, trap?: TrapKind): void {
+    const before = victimSquad.units.length;
     let removedAny = false;
     for (let i = victimSquad.units.length - 1; i >= 0; i--) {
       const u = victimSquad.units[i];
@@ -3067,10 +3213,14 @@ export class MatchEngine {
       }
     }
     if (removedAny) {
+      const lost = this.rings?.drop(victimSquad, before - victimSquad.units.length, this.matchElapsed);
+      if (lost) this.pushKillFeed(victimSquad.name + ' · Pierde ' + lost + (lost === 1 ? ' anillo' : ' anillos'), '#ffb172');
       recomputeFormationOffsets(victimSquad);
     }
 
     if (victimSquad.units.length === 0 && victimSquad.alive) {
+      for (const bee of victimSquad.beeMeshes) this.worldGroup.remove(bee);
+      victimSquad.beeMeshes.length = victimSquad.bees = 0;
       victimSquad.alive = false;
       victimSquad.bustedAt = this.matchElapsed;
       victimSquad.ringGroup.visible = false;
@@ -3097,9 +3247,11 @@ export class MatchEngine {
         if (killer.isPlayer) {
           this.sound.busted();
           this.cameraShake = 0.85;
-          this.hitstopTimer = 0.055;
+          if (!this.online) this.hitstopTimer = 0.055;
           this.vfx.spawnFloatingText(victimSquad.x, 3.2, victimSquad.z, '💥 ¡BUSTED! +🗝️', '#fde047', 1.45);
         }
+      } else if (trap) {
+        this.pushKillFeed(victimSquad.name + (trap === 'fire' ? ' cayó en el fuego' : ' cayó en los pinchos'), '#ff9960');
       } else if (monster) {
         this.pushKillFeed(`👹 ${victimSquad.name} cayó ante ${monster.customLabel ?? 'los monstruos'}`, '#fb923c');
       } else {
@@ -3120,10 +3272,17 @@ export class MatchEngine {
     sz: number,
   ): void {
     const ownedCount = this.minions.filter((m) => m.ownerSquadId === sq.id).length;
-    if (ownedCount >= 7) return;
+    if (kind === 'canon') {
+      const old = this.minions.findIndex(m => m.kind === 'canon' && m.ownerSquadId === sq.id);
+      if (old >= 0) this.removeMinionMesh(this.minions.splice(old, 1)[0].mesh);
+    } else if (ownedCount >= 7) return;
 
     const spec =
-      kind === 'bear'
+      kind === 'canon'
+        ? { alias: '', size: 2, hp: 1400, dmg: SPELL_BY_ID.canon.damage, life: SPELL_BY_ID.canon.duration, color: sq.isPlayer ? '#54d8ff' : '#ff435e', label: '' }
+        : kind === 'chick'
+        ? { alias: 'hatchling', size: 1.05, hp: chicks.hp, dmg: Math.round(chicks.dps * chicks.interval), life: 15, color: '#ffe14d', label: '' }
+        : kind === 'bear'
         ? { alias: 'nita_bear', size: 1.95, hp: 1450, dmg: 165, life: 24, color: '#38bdf8', label: '🐻 ¡OSO BRUCE!' }
         : kind === 'turret'
           ? { alias: 'jessie_turret', size: 1.45, hp: 1100, dmg: 140, life: 22, color: '#38bdf8', label: '🔧 ¡TORRETA SCRAPPY!' }
@@ -3135,9 +3294,23 @@ export class MatchEngine {
                 ? { alias: 'skeleton', size: 1.35, hp: 700, dmg: 135, life: 20, color: '#c084fc', label: '🦇 ¡RESUCITADO!' }
                 : { alias: 'skeleton', size: 1.15, hp: 420, dmg: 115, life: 16, color: '#a855f7', label: '' };
 
-    const real = staticModel(spec.alias, spec.size);
+    const hero = kind === 'bear' ? 'nita' : kind === 'megacrab' ? 'drt' : kind === 'turret' ? 'jessie' : '';
+    const level = hero && sq.isPlayer ? sq.units.find(u => u.heroId === hero)?.level ?? 2 : 2;
+    const parts = companionParts(hero, level, sq.outfits?.[hero]);
+    const alias = summonedModel(sq, kind);
+    const ally = alias && allyMotion(alias, spec.size);
+    const real = ally ? ally.body : kind === 'canon' ? makeCannon(sq.isPlayer)
+      : companionModel(parts, spec.size) ?? staticModel(spec.alias, spec.size);
     let mesh: THREE.Object3D;
-    if (real) {
+    if (real && kind !== 'canon') {
+      // Summoned allies are drawn in the same batches as camp enemies, with the same contact shadow.
+      const body = createMonsterMesh('skeleton', undefined, real);
+      body.children[0].scale.multiplyScalar(spec.size / 1.6);
+      mesh = body;
+      body.position.set(sx, 0, sz);
+      // The gun turns independently of the feet, so its local transform cannot be batched.
+      if (!ally && kind !== 'turret' && this.camps?.register(body)) this.batchedMinions.add(body);
+    } else if (real) {
       mesh = real;
     } else {
       const g = new THREE.Group();
@@ -3150,8 +3323,9 @@ export class MatchEngine {
       mesh = g;
     }
     mesh.position.set(sx, 0, sz);
-    this.worldGroup.add(mesh);
+    if (!this.batchedMinions.has(mesh)) this.worldGroup.add(mesh);
     this.minions.push({
+      motion: ally ? ally.motion : undefined,
       ownerSquadId: sq.id,
       kind,
       x: sx,
@@ -3173,7 +3347,14 @@ export class MatchEngine {
   }
 
   private triggerPamHealingStation(sq: Squad): void {
-    this.vfx.spawnSpellZone('curacion', sq.id, sq.x, sq.z, 4.6, 5.5, '#4ade80');
+    const fused = sq.units.some(u => u.heroId === 'pam' && u.fused);
+    const radius = fused ? 5.5 : 4.6;
+    this.vfx.spawnSpellZone('station', sq.id, sq.x, sq.z, radius, 10, '#4ade80');
+    const disc = this.vfx.spellZones.at(-1)!.mesh;
+    const station = gardenProp('healStation', 2, 1);
+    station.rotation.x = Math.PI / 2;
+    station.scale.setScalar(1 / radius);
+    disc.add(station);
     this.healSquad(sq, 280);
     if (sq.isPlayer) {
       this.sound.heroAbility('pam');
@@ -3207,6 +3388,21 @@ export class MatchEngine {
   }
 
   private updateSquadActiveAbilities(sq: Squad, dt: number, inCombat: boolean): void {
+    const wave = brood(sq, dt);
+    if (wave) {
+      let flock = 0, owned = 0;
+      for (const m of this.minions) if (m.ownerSquadId === sq.id) {
+        owned++;
+        if (m.kind === 'chick') flock++;
+      }
+      const count = Math.min(wave.count, wave.limit - flock, 7 - owned);
+      for (let i = 0; i < count; i++) {
+        const angle = i * Math.PI * 2 / count;
+        const spot = this.navigator!.nearestWalkable(sq.x + Math.cos(angle)*1.6, sq.z + Math.sin(angle)*1.6);
+        this.spawnAlliedMinion(sq, 'chick', spot.x, spot.z);
+      }
+      if (sq.isPlayer && count > 0) this.vfx.spawnFloatingText(sq.x, 2.7, sq.z, '+' + count + (count === 1 ? ' POLLITO' : ' POLLITOS'), '#ffe14d', 1);
+    }
     // 1. WITCH — Periodically summons 3D marching Skeletons!
     const witches = sq.units.filter((u) => u.heroId === 'witch');
     if (witches.length > 0) {
@@ -3219,14 +3415,13 @@ export class MatchEngine {
     }
 
     // 2. BEA — REAL 3D Orbiting Golden Bees slicing enemies around the squad!
-    const beas = sq.units.filter((u) => u.heroId === 'bea');
-    const desiredBees = beas.reduce((acc, b) => acc + (b.fused ? 3 : 2), 0);
-    while (sq.beeMeshes.length < Math.min(5, desiredBees)) {
-      const bee = createBeeMesh();
+    sq.bees = Math.min(sq.bees, beeLimit(sq));
+    while (sq.beeMeshes.length < sq.bees) {
+      const bee = gardenProp('bea_bee_projectile', 1.05, 0);
       this.worldGroup.add(bee);
       sq.beeMeshes.push(bee);
     }
-    while (sq.beeMeshes.length > Math.min(5, desiredBees)) {
+    while (sq.beeMeshes.length > sq.bees) {
       const b = sq.beeMeshes.pop();
       if (b) this.worldGroup.remove(b);
     }
@@ -3240,7 +3435,7 @@ export class MatchEngine {
         const bz = sq.z + Math.sin(ang) * orbitR;
         bee.position.set(bx, 1.25 + Math.sin(sq.beeAngle * 3 + idx) * 0.2, bz);
         bee.rotation.y = -ang;
-        bee.children[1].scale.y = 0.55 + Math.abs(Math.sin(sq.beeAngle * 9 + idx)) * 0.6;
+        bee.rotation.z = .18 * Math.sin(sq.beeAngle * 3);
         if (sq.beeHitCooldown <= 0) {
           for (const m of this.monsters) {
             if (m.alive && Math.hypot(m.x - bx, m.z - bz) < m.radius + 1.0) {
@@ -3324,21 +3519,41 @@ export class MatchEngine {
     }
   }
 
+  private readonly batchedMinions = new WeakSet<THREE.Object3D>();
+
+  private removeMinionMesh(mesh: THREE.Object3D): void {
+    if (this.batchedMinions.has(mesh)) {
+      this.camps?.release(mesh);
+      this.batchedMinions.delete(mesh);
+    } else {
+      this.worldGroup.remove(mesh);
+      releaseObject3D(mesh);
+    }
+  }
+
   private updateAlliedMinions(dt: number): void {
     for (let i = this.minions.length - 1; i >= 0; i--) {
       const mn = this.minions[i];
       mn.life -= dt;
       const owner = this.squads.find((s) => s.id === mn.ownerSquadId);
       if (mn.life <= 0 || mn.hp <= 0 || !owner || !owner.alive) {
-        this.vfx.spawnSparks(mn.x, 0.8, mn.z, '#a855f7', 5, this.rng);
-        this.worldGroup.remove(mn.mesh);
+        this.vfx.spawnSparks(mn.x, 0.8, mn.z, '#a855f7', 5, this.fxr);
+        this.removeMinionMesh(mn.mesh);
         this.minions.splice(i, 1);
         continue;
       }
 
       let bestX = owner.x + owner.facingX * 4;
       let bestZ = owner.z + owner.facingZ * 4;
-      let bestDist = 18;
+      // Spread the flock across the front instead of stacking all followers on one point.
+      if (mn.kind === 'chick') {
+        const offset = (i % 5 - 2) * 1.15;
+        bestX += owner.facingZ * offset;
+        bestZ -= owner.facingX * offset;
+      }
+      const cannon = mn.kind === 'canon';
+      const range = cannon ? 14 : 10.5;
+      let bestDist = cannon || mn.kind === 'turret' ? range : 18;
       let targetSquad: { sq: Squad; unit: SquadUnit } | null = null;
       let targetMonster: MonsterEntity | null = null;
 
@@ -3372,44 +3587,62 @@ export class MatchEngine {
       const dz = bestZ - mn.z;
       const dist = Math.hypot(dx, dz);
       // Stationary Ranged Scrappy Turret (Jessie) fires cyan plasma bolts from up to 10.5m!
-      if (mn.kind === 'turret') {
-        mn.mesh.rotation.y = turnTowards(mn.mesh.rotation.y, Math.atan2(dx, dz), 12, dt);
+      if (mn.kind === 'turret' || cannon) {
+        const yaw = Math.atan2(dx, dz);
+        const gun = !cannon && mn.mesh.children[1]?.children.find(part => part.type === 'Group' && part.position.y > 0);
+        if (!cannon) {
+          const pivot = gun || mn.mesh;
+          pivot.rotation.y = turnTowards(pivot.rotation.y, yaw, 12, dt);
+        }
         mn.attackTimer -= dt;
-        if (mn.attackTimer <= 0 && dist < 10.5 && (targetSquad || targetMonster)) {
-          mn.attackTimer = 0.52;
+        if (mn.attackTimer <= 0 && dist < range && (targetSquad || targetMonster)) {
+          mn.attackTimer = cannon ? 1.1 : .52;
+          mn.motion?.strike(.46);
+          if (cannon) this.vfx.spawnSparks(mn.x + Math.sin(yaw), 1.8, mn.z + Math.cos(yaw), '#ffbf40', 5, this.fxr);
           this.vfx.spawnProjectile({
+            shooter: cannon ? 'tank' : 'turret',
             ownerSquadId: owner.id,
             x: mn.x,
-            y: 1.0,
+            y: cannon ? 1.8 : 1.0,
             z: mn.z,
             targetX: bestX,
             targetZ: bestZ,
             speed: 28,
             damage: mn.damage,
-            splashRadius: 1.0,
-            knockback: 0.2,
-            color: '#38bdf8',
+            splashRadius: cannon ? SPELL_BY_ID.canon.radius : 1,
+            knockback: cannon ? .8 : .2,
+            color: cannon ? '#ffad31' : '#38bdf8',
             bolt: true,
           });
         }
+        mn.motion?.tick(dt, false);
+        if (gun && !this.reducedMotion && !mn.motion) {
+          const kick = Math.max(0, mn.attackTimer - .38);
+          gun.position.x = -Math.sin(gun.rotation.y) * kick;
+          gun.position.z = -Math.cos(gun.rotation.y) * kick;
+        }
+        if (cannon) mn.mesh.userData.animateGun(mn.life / SPELL_BY_ID.canon.duration, this.reducedMotion ? 0 : mn.attackTimer, yaw);
         continue;
       }
 
-      if (dist > 1.35) {
+      const moving = dist > (mn.kind === 'chick' ? chicks.reach : 1.35);
+      if (moving) {
         const spd = mn.kind === 'bear' ? 8.2 : mn.kind === 'megacrab' ? 6.8 : 7.4;
         this.moveOnGround(mn, (dx / dist) * spd * dt, (dz / dist) * spd * dt);
         // Stuck behind a river or a cliff: hop back to the squad.
         if (Math.hypot(owner.x - mn.x, owner.z - mn.z) > 20) {
           mn.x = owner.x;
           mn.z = owner.z;
-          this.vfx.spawnSparks(mn.x, 0.8, mn.z, '#a855f7', 4, this.rng);
+          this.vfx.spawnSparks(mn.x, 0.8, mn.z, '#a855f7', 4, this.fxr);
         }
-        mn.mesh.position.set(mn.x, Math.abs(Math.sin(mn.life * 14)) * 0.15, mn.z);
+        mn.mesh.position.set(mn.x, mn.motion ? 0 : Math.abs(Math.sin(mn.life * 14)) * 0.15, mn.z);
         mn.mesh.rotation.y = turnTowards(mn.mesh.rotation.y, Math.atan2(dx, dz), 12, dt);
       } else {
         mn.attackTimer -= dt;
-        if (mn.attackTimer <= 0) {
-          mn.attackTimer = 0.82;
+        if (targetMonster || targetSquad) mn.mesh.rotation.y = turnTowards(mn.mesh.rotation.y, Math.atan2(dx, dz), 12, dt);
+        if (mn.attackTimer <= 0 && (targetMonster || targetSquad)) {
+          mn.attackTimer = mn.kind === 'chick' ? chicks.interval : .82;
+          mn.motion?.strike(mn.attackTimer * .9);
           const col =
             mn.kind === 'bear'
               ? '#38bdf8'
@@ -3426,6 +3659,7 @@ export class MatchEngine {
           }
         }
       }
+      mn.motion?.tick(dt, moving);
     }
   }
 
@@ -3466,22 +3700,28 @@ export class MatchEngine {
     }
   }
 
-  private healSquad(sq: Squad, amount: number): void {
+  private healSquad(sq: Squad, amount: number, playSound = true, fusionMultiplier = 1): void {
     const effective = sq.inVines
       ? Math.round(amount * (APK_GLOBALS.vineHealEffectivenessPercent / 100))
       : amount;
+    let recovered = 0;
     for (const u of sq.units) {
-      u.hp = Math.min(u.maxHp, u.hp + effective);
+      if (u.hp <= 0) continue;
+      const gain = Math.min(u.maxHp - u.hp, Math.round(effective * (u.fused ? fusionMultiplier : 1)));
+      u.hp += gain;
+      recovered += gain;
     }
     this.vfx.spawnRing(sq.x, sq.z, '#4ade80', 1.0, 4.6, 0.4);
-    if (sq.isPlayer) {
-      this.sound.heal();
-      this.vfx.spawnFloatingText(sq.x, 2.5, sq.z, `+${effective} 💚`, '#4ade80', 1.05);
+    if (sq.isPlayer && recovered > 0) {
+      if (playSound) this.sound.heal();
+      this.vfx.spawnFloatingText(sq.x, 2.5, sq.z, `+${recovered} 💚`, '#4ade80', 1.05);
     }
   }
 
-  private recruitHeroForSquad(sq: Squad, heroId: string, copies: number): void {
-    const heroLevel = sq.isPlayer
+  private recruitHeroForSquad(sq: Squad, heroId: string, copies: number, directFusion = false): void {
+    const heroLevel = sq.heroLevels
+      ? (sq.heroLevels[heroId] ?? 1)
+      : sq.isPlayer
       ? (this.profile.heroLevels[heroId] ?? 1)
       : this.balance.botDifficulty === 'top1'
         ? 3
@@ -3512,7 +3752,11 @@ export class MatchEngine {
     }
 
     for (let c = 0; c < copies; c++) {
+      // A direct fusion recruits one already fused hero without removing existing copies or
+      // triggering join bonuses three times. Double Trouble still grants the second recruit.
+      const fused = directFusion && c === 0;
       const res = addUnitToSquad({
+        fused,
         squad: sq,
         heroId,
         heroLevel,
@@ -3520,6 +3764,10 @@ export class MatchEngine {
         scene: this.worldGroup as unknown as THREE.Scene,
       });
 
+      if (fused) {
+        sq.fusionsCount++;
+        res.fusedTriggered = true;
+      }
       if (heroId === 'goblin') {
         // Real character_abilities.csv DROP_PICKUP_ON_JOIN by evolution tier (5/7/7/12, fused 5/7/15/15/30)
         const drops = HERO_BY_ID.goblin?.apkStats?.joinDropByEvo;
@@ -3578,9 +3826,7 @@ export class MatchEngine {
       if (heroId === 'jessie') {
         this.spawnAlliedMinion(sq, 'turret', sq.x, sq.z + 1.4);
       }
-      if (heroId === 'pam') {
-        this.triggerPamHealingStation(sq);
-      }
+
       if (heroId === 'royaleking') {
         this.triggerRoyaleKingRecruits(sq);
       }
@@ -3608,7 +3854,8 @@ export class MatchEngine {
       }
       // ICONIC PRE-2.0 COLONEL RUFFS: Instantly fuses a random non-fused unit in your squad!
       if (heroId === 'ruffs' && !res.fusedTriggered) {
-        const candidate = sq.units.find((u) => !u.fused && u.uid !== res.unit.uid);
+        const candidates = sq.units.filter((u) => !u.fused && u.uid !== res.unit.uid);
+        const candidate = candidates.length ? candidates[Math.floor(this.rng() * candidates.length)] : undefined;
         if (candidate) {
           this.worldGroup.remove(candidate.visuals.group);
           const cIdx = sq.units.indexOf(candidate);
@@ -3617,7 +3864,7 @@ export class MatchEngine {
           addUnitToSquad({
             squad: sq,
             heroId: candidate.heroId,
-            heroLevel,
+            heroLevel: sq.isPlayer ? this.profile.heroLevels[candidate.heroId] ?? 1 : heroLevel,
             balance: this.balance,
             scene: this.worldGroup as unknown as THREE.Scene,
             fused: true,
@@ -3639,7 +3886,7 @@ export class MatchEngine {
 
       if (res.fusedTriggered) {
         this.vfx.spawnRing(sq.x, sq.z, '#fde047', 1.2, 6.8, 0.55);
-        this.vfx.spawnSparks(sq.x, 1.9, sq.z, '#fde047', 16, this.rng);
+        this.vfx.spawnSparks(sq.x, 1.9, sq.z, '#fde047', 16, this.fxr);
         if (sq.isPlayer) {
           this.sound.fusion();
           this.cameraShake = 0.5;
@@ -3688,10 +3935,32 @@ export class MatchEngine {
       if (nearestEnemy) {
         tx = nearestEnemy.x;
         tz = nearestEnemy.z;
+      } else if (spellId !== 'tronco') {
+        // With no rival in range, centre damaging spells on the closest hostile camp.
+        for (const m of this.monsters) {
+          if (!m.alive || m.damage <= 0) continue;
+          const d = Math.hypot(m.x - sq.x, m.z - sq.z);
+          if (d >= bestD) continue;
+          bestD = d;
+          tx = m.x;
+          tz = m.z;
+        }
       }
     }
 
-    const orb = createLootMesh('spell', def.color);
+    if ((spellId === 'canon' || spellId === 'horno') && this.navigator) {
+      const spot = this.navigator.nearestWalkable(sq.x + sq.facingX * 4, sq.z + sq.facingZ * 4);
+      tx = spot.x;
+      tz = spot.z;
+    }
+    const barrel = spellId === 'barril' && AssetLibrary.combatModel('barrel')?.clone();
+    if (barrel) barrel.scale.setScalar(1.9);
+    const bomb = spellId === 'bomba' && AssetLibrary.combatModel('bombProjectile')?.clone();
+    if (bomb) {
+      bomb.rotation.x = -Math.PI / 2;
+      bomb.scale.setScalar(2.1);
+    }
+    const orb = barrel || bomb || createLootMesh('spell', def.color, spellId);
     orb.position.set(sq.x, 1.8, sq.z);
     this.scene.add(orb);
 
@@ -3760,6 +4029,30 @@ export class MatchEngine {
       this.vfx.spawnFloatingText(tx, 2.8, tz, `${def.icon} ${def.name}!`, def.color, 1.25);
     }
 
+    if (spellId === 'horno') {
+      if (sq.alive) this.elements.deploy(sq, tx, tz);
+      return;
+    }
+    if (spellId === 'canon') {
+      if (sq.alive) this.spawnAlliedMinion(sq, 'canon', tx, tz);
+      return;
+    }
+    if (spellId === 'barril') {
+      this.applyAreaDamage(sq, tx, tz, def.radius, def.damage, 1.2, def.color);
+      this.vfx.spawnPoof(tx, tz, 1.5);
+      this.vfx.spawnRing(tx, tz, def.color, 0.6, def.radius, 0.4);
+      if (sq.alive) {
+        for (let i = 0; i < 3; i++) {
+          const angle = i * Math.PI * 2 / 3;
+          const x = tx + Math.cos(angle) * 1.7;
+          const z = tz + Math.sin(angle) * 1.7;
+          const spot = this.navigator?.nearestWalkable(x, z) ?? { x, z };
+          this.spawnAlliedMinion(sq, 'skeleton', spot.x, spot.z);
+        }
+      }
+      return;
+    }
+
     if (spellId === 'fuego' || spellId === 'bomba') {
       this.applyAreaDamage(sq, tx, tz, def.radius, def.damage, 4.5, def.color);
       this.vfx.spawnBlast(tx, tz, def.radius);
@@ -3810,7 +4103,7 @@ export class MatchEngine {
         if (other.id === sq.id || !other.alive) continue;
         for (const eu of other.units) {
           if (Math.hypot(eu.x - tx, eu.z - tz) <= def.radius + 3.0) {
-            targets.push({ x: eu.x, z: eu.z, hp: 1e6 + eu.hp, strike: () => this.damageSquadUnit(sq, other, eu, def.damage, 1.5, '#facc15') });
+            targets.push({ x: eu.x, z: eu.z, hp: 1e6 + eu.hp, strike: () => this.damageSquadUnit(sq, other, eu, def.damage * (eu.fused ? rules.FUSION_LIGHTNING_DAMAGE_MULTIPLIER : 1), 1.5, '#facc15') });
           }
         }
       }
@@ -3820,12 +4113,12 @@ export class MatchEngine {
         }
       }
       // Rival heroes first, the healthiest ones before the rest.
-      const chosen = targets.sort((a, b) => b.hp - a.hp).slice(0, 3);
+      const chosen = targets.sort((a, b) => b.hp - a.hp).slice(0, rules.bolts);
       for (const t of chosen) {
         t.strike();
         this.vfx.spawnLightning(t.x, t.z);
         this.vfx.spawnRing(t.x, t.z, '#facc15', 0.5, 3.2, 0.32);
-        this.vfx.spawnSparks(t.x, 1.6, t.z, '#38bdf8', 10, this.rng);
+        this.vfx.spawnSparks(t.x, 1.6, t.z, '#38bdf8', 10, this.fxr);
       }
       this.vfx.spawnRing(tx, tz, '#facc15', 1.0, def.radius, 0.4);
       if (sq.isPlayer) this.cameraShake = 0.5;
@@ -3855,14 +4148,16 @@ export class MatchEngine {
       const len = Math.max(0.01, Math.hypot(dx, dz));
       const nx = dx / len;
       const nz = dz / len;
-      const logMesh = new THREE.Mesh(
+      const originalLog = AssetLibrary.combatModel('rollingLog')?.clone();
+      if (originalLog) originalLog.scale.setScalar(3.8);
+      const logMesh = originalLog ?? new THREE.Mesh(
         markOwned(new THREE.CylinderGeometry(0.68, 0.68, 3.8, 12)),
         markOwned(new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.72 })),
       );
       logMesh.rotation.order = 'YXZ'; // yaw last: the log rolls around its own axis in any direction
       logMesh.rotation.z = Math.PI / 2;
       logMesh.rotation.y = Math.atan2(nx, nz);
-      logMesh.position.set(sq.x + nx * 1.5, 0.72, sq.z + nz * 1.5);
+      logMesh.position.set(sq.x + nx * 1.5, originalLog ? .92 : .72, sq.z + nz * 1.5);
       logMesh.castShadow = true;
       this.worldGroup.add(logMesh);
       this.rollingLogs.push({
@@ -3886,7 +4181,7 @@ export class MatchEngine {
       rl.life -= dt;
       rl.x += rl.vx * dt;
       rl.z += rl.vz * dt;
-      rl.mesh.position.set(rl.x, 0.72, rl.z);
+      rl.mesh.position.set(rl.x, rl.mesh.position.y, rl.z);
       rl.mesh.rotation.x += dt * 14;
       const owner = this.squads.find((s) => s.id === rl.ownerSquadId);
       if (owner) {
@@ -3909,7 +4204,7 @@ export class MatchEngine {
         }
       }
       if (rl.life <= 0) {
-        this.vfx.spawnSparks(rl.x, 0.9, rl.z, '#b45309', 10, this.rng);
+        this.vfx.spawnSparks(rl.x, 0.9, rl.z, '#b45309', 10, this.fxr);
         this.worldGroup.remove(rl.mesh);
         this.rollingLogs.splice(i, 1);
       }
@@ -3917,6 +4212,49 @@ export class MatchEngine {
   }
 
   // ===== Chests, Monsters, Trees, Loot, Projectiles =====
+
+  private openChest(chest: ChestEntity): void {
+    const def = APK_CHESTS[chest.rarity];
+    chest.playerCards = undefined;
+    chest.ready = false;
+    chest.respawnTimer = this.finalMinuteTriggered ? def.lastMinuteSpawnIntervalSec : def.spawnIntervalSec;
+    chest.mesh.visible = false;
+    // Keep resting chests rigid. Only spend a skeleton and mixer on a visible opening.
+    if (this.reducedMotion || !this.isInView(chest.x, 1.5, chest.z, 3)) return;
+    const alias = 'chest_' + chest.rarity;
+    const clip = AssetLibrary.propClip(alias, 'open');
+    if (!clip) return;
+    const rig = AssetLibrary.instantiate(alias, 2.1);
+    if (!rig) return;
+    const { root, clonedScene } = rig;
+    root.position.set(chest.x, .28, chest.z);
+    root.rotation.copy(chest.mesh.rotation);
+    const action = new THREE.AnimationMixer(clonedScene).clipAction(clip);
+    action.clampWhenFinished = true;
+    action.setLoop(THREE.LoopOnce, 1).play();
+    // The full clip starts with an underground entrance. This chest was already visible.
+    action.time = .31;
+    action.timeScale = 1.6;
+    this.worldGroup.add(root);
+    this.openings.push({ root, action, x: chest.x, z: chest.z });
+  }
+
+  private updatePropAnimations(dt: number): void {
+    if (this.mineBounce) this.currentMap?.mineMixer?.update(dt);
+    for (let i = this.openings.length - 1; i >= 0; i--) {
+      const { action, root, x, z } = this.openings[i];
+      action.getMixer().update(dt);
+      const left = action.getClip().duration - action.time;
+      if (left <= 0 || this.reducedMotion) {
+        this.worldGroup.remove(root);
+        this.openings.splice(i, 1);
+        continue;
+      }
+      root.scale.setScalar(Math.min(1, left / .38));
+      const p = this.playerSquad;
+      if (p) revealPlayer(root, Math.hypot(x - p.x, z - p.z - .8) < 2.15);
+    }
+  }
 
   private updateChests(dt: number): void {
     let nearest: ChestEntity | undefined;
@@ -3928,21 +4266,21 @@ export class MatchEngine {
     const rareAt = modeDef.chestsToRareTimeSec * durationScale;
     const epicAt = modeDef.chestsToEpicTimeSec * durationScale;
     const desiredPhase: HeroRarity =
-      this.matchElapsed >= epicAt ? 'epic' : this.matchElapsed >= rareAt ? 'rare' : 'common';
+      this.activeModifier === 'epic_overload' || this.matchElapsed >= epicAt ? 'epic' : this.matchElapsed >= rareAt ? 'rare' : 'common';
     if (desiredPhase !== this.chestPhase) {
       this.chestPhase = desiredPhase;
       for (const c of this.chests) {
         if (c.rarity === desiredPhase || c.rarity === 'epic') continue;
-        const next = createChestMesh(desiredPhase);
+        const next = createChestMesh(desiredPhase, this.currentMap!.theme.id);
         next.group.position.copy(c.mesh.position);
         next.group.rotation.copy(c.mesh.rotation);
         next.group.visible = c.ready;
         this.worldGroup.remove(c.mesh);
         this.worldGroup.add(next.group);
+        c.playerCards = undefined;
         c.rarity = desiredPhase;
         c.mesh = next.group;
         c.glowRing = next.glowRing;
-        c.lid = next.lid;
       }
       this.pushKillFeed(
         desiredPhase === 'epic'
@@ -3959,7 +4297,6 @@ export class MatchEngine {
         if (c.respawnTimer <= 0) {
           c.ready = true;
           c.mesh.visible = true;
-          c.lid.rotation.x = -Math.PI / 2;
           c.glowRing.visible = true;
         }
         continue;
@@ -3975,25 +4312,27 @@ export class MatchEngine {
         const cost = getNextChestCost(sq, this.balance, this.activeModifier, c.rarity);
         if (sq.coins < cost && sq.freeChestKeys <= 0) continue;
 
-        if (sq.isPlayer) {
-          if (d < nearestDistance) {
+        if (sq.isPlayer || sq.human) {
+          if (this.online) {
+            const best = this.humanChests.get(sq);
+            if (!best || d < best.d) this.humanChests.set(sq, { c, d });
+          } else if (d < nearestDistance) {
             nearestDistance = d;
             nearest = c;
           }
         } else {
-          if (sq.freeChestKeys > 0) sq.freeChestKeys -= 1;
+          const fusionKey = sq.fusionKeys > 0;
+          const lucky = this.luck.check(sq, this.squads, this.matchElapsed, this.rng);
+          this.luck.spend(sq, this.matchElapsed, lucky);
+          if (fusionKey) sq.fusionKeys--;
+          else if (sq.freeChestKeys > 0) sq.freeChestKeys -= 1;
           else sq.coins -= cost;
           sq.chestsOpened += 1;
-          c.ready = false;
-          const chestDef = APK_CHESTS[c.rarity];
-          c.respawnTimer = this.finalMinuteTriggered
-            ? chestDef.lastMinuteSpawnIntervalSec
-            : chestDef.spawnIntervalSec;
-          c.mesh.visible = false;
+          this.openChest(c);
           const choices = this.rollChestChoices(sq, c.rarity);
           const pick = chooseBotChestHero(sq, choices, this.rng);
           const copies = this.activeModifier === 'doble_problema' ? 2 : 1;
-          this.recruitHeroForSquad(sq, pick, copies);
+          this.recruitHeroForSquad(sq, pick, copies, fusionKey || lucky);
           if (squadHasHero(sq, 'battlehealer')) this.healSquad(sq, 380);
           if (squadHasHero(sq, 'pam')) this.triggerPamHealingStation(sq);
           if (squadHasHero(sq, 'royaleking')) this.triggerRoyaleKingRecruits(sq);
@@ -4003,19 +4342,34 @@ export class MatchEngine {
     }
 
     // Resolve only one offer, after all bots have finished claiming chests.
+    if (this.online) {
+      this.resolveHumanOffers();
+      return;
+    }
+    this.resolvePlayerOffer(nearest);
+  }
+
+  /** The chest offer of `this.playerSquad` (online, each human squad in turn). */
+  private resolvePlayerOffer(nearest: ChestEntity | undefined): void {
     const player = this.playerSquad;
     if (nearest?.ready && player?.alive) {
       const cost = getNextChestCost(player, this.balance, this.activeModifier, nearest.rarity);
+      const lucky = this.luck.check(player, this.squads, this.matchElapsed, this.rng);
       if (this.pendingOffer?.chestId === nearest.id && this.pendingOffer.rarity === nearest.rarity) {
         this.pendingOffer.cost = cost;
+        this.pendingOffer.lucky = lucky;
+        // A key can reach the player after the cards have already appeared.
+        for (const card of this.pendingOffer.choices) {
+          card.willFuse = lucky || canPickTriggerFusion(player, card.heroId, this.activeModifier === 'doble_problema' ? 2 : 1, this.activeModifier === 'doppelgangers');
+        }
         return;
       }
       this.pendingOffer = {
-        chestId: nearest.id,
+        chestId: nearest.id, lucky,
         rarity: nearest.rarity,
         cost,
-        choices: this.rollChestChoices(player, nearest.rarity).map(heroId => ({
-          heroId, willFuse: canPickTriggerFusion(player, heroId),
+        choices: (nearest.playerCards ??= this.rollChestChoices(player, nearest.rarity)).map(heroId => ({
+          heroId, willFuse: lucky || canPickTriggerFusion(player, heroId, this.activeModifier === 'doble_problema' ? 2 : 1, this.activeModifier === 'doppelgangers'),
         })),
       };
       for (const c of this.pendingOffer.choices) this.warmHero(c.heroId);
@@ -4026,50 +4380,8 @@ export class MatchEngine {
     }
   }
 
-  /**
-   * Real chests.csv 3-slot weighted rarity draft:
-   * - Common: Slot 1-3 = 34/5/1 (Common/Rare/Epic)
-   * - Rare:   Slot 1-2 = 15/22/3, Slot 3 = 100% Rare guarantee
-   * - Epic:   Slot 1-2 = 7/12/11, Slot 3 = 100% Epic guarantee
-   */
   private rollChestChoices(sq: Squad, rarity: HeroRarity, exclude?: Set<string>): string[] {
-    const basePool = sq.isPlayer ? this.profile.activeLineup : HERO_ROSTER.map((h) => h.id);
-    const chestDef = APK_CHESTS[rarity];
-    const picked: string[] = [];
-
-    const rollSlotRarity = (slotIdx: number): HeroRarity => {
-      const w = chestDef?.slotWeights[slotIdx];
-      if (!w) return rarity;
-      const total = w.common + w.rare + w.epic;
-      if (total <= 0) return rarity;
-      let r = this.rng() * total;
-      if (r < w.common) return 'common';
-      r -= w.common;
-      if (r < w.rare) return 'rare';
-      return 'epic';
-    };
-
-    for (let slot = 0; slot < 3; slot++) {
-      const targetRarity = rollSlotRarity(slot);
-      const candidates = basePool.filter(
-        (id) => HERO_BY_ID[id]?.rarity === targetRarity && !picked.includes(id) && !exclude?.has(id),
-      );
-      const fallbackSame = HERO_ROSTER.filter(
-        (h) => h.rarity === targetRarity && !picked.includes(h.id) && !exclude?.has(h.id),
-      ).map((h) => h.id);
-      const fallbackAny = basePool.filter((id) => HERO_BY_ID[id] && !picked.includes(id) && !exclude?.has(id));
-
-      const pool = candidates.length > 0 ? candidates : fallbackSame.length > 0 ? fallbackSame : fallbackAny;
-      if (pool.length > 0) {
-        picked.push(pool[Math.floor(this.rng() * pool.length)]);
-      }
-    }
-
-    for (const h of HERO_ROSTER) {
-      if (picked.length >= 3) break;
-      if (!picked.includes(h.id)) picked.push(h.id);
-    }
-    return picked.slice(0, 3);
+    return drawCards(this.matchLineup, sq, rarity, this.rng, exclude);
   }
 
   /** Moves something over walkable ground, sliding along walls. Already being inside one never traps it. */
@@ -4088,6 +4400,54 @@ export class MatchEngine {
   private insideVines(x: number, z: number, margin: number): boolean {
     const mine = this.currentMap?.minePos;
     return Math.hypot(x - (mine?.x ?? 0), z - (mine?.z ?? 0)) > this.vineRadius - margin;
+  }
+
+  private updateBossAttack(m: MonsterEntity, attack: BossAttack, prey: Squad | null, dt: number): boolean {
+    const { spec } = attack;
+    const state = attack.step(dt, m, prey);
+    if (state === 'ready') return false;
+    const player = this.playerSquad;
+    const close = player && Math.hypot(player.x - attack.x, player.z - attack.z) < spec.radius + 6;
+    if (state === 'start') {
+      attack.playerAtRisk = !!player?.alive && attack.contains(player);
+      if (close) this.sound.bossRoar();
+      if (prey) m.mesh.rotation.y = Math.atan2(prey.x - m.x, prey.z - m.z);
+      this.uiSyncAccum = 1;
+    }
+    const charge = 1 - attack.remaining / spec.windup;
+    m.mesh.position.y = attack.remaining ? 0.65 * charge * charge : 0;
+    if (state === 'hit') {
+      m.attackTimer = 0.55;
+      if (close) this.sound.golemHit();
+      if (this.activeModifier === 'deshielo' && this.navigator) this.elements.wave(m, this.navigator);
+      if (attack.playerAtRisk && player?.alive && !attack.contains(player)) {
+        if (this.activeModifier !== 'deshielo') this.huntGoals.add('dodge');
+        this.vfx.spawnFloatingText(player.x, 3.2, player.z, '¡ESQUIVADO!', '#8dffe1', 1.05);
+      }
+      this.vfx.spawnSparks(attack.x, 1, attack.z, spec.color, 16, this.fxr);
+      this.vfx.spawnRing(attack.x, attack.z, spec.color, Math.max(0.6, spec.hole), spec.radius, 0.34);
+      if (attack.world === 'desert') this.vfx.spawnBlast(attack.x, attack.z, spec.radius);
+      if (attack.world === 'lava') this.vfx.spawnLightning(attack.x, attack.z);
+      for (const sq of this.squads) {
+        // The squad centre is the hitbox, so stragglers cannot get hurt after a successful dodge.
+        if (!sq.alive || !attack.contains(sq)) continue;
+        for (const u of sq.units) {
+          u.hp -= spec.damage;
+          u.hitFlashTimer = 0.16;
+          this.vfx.spawnSparks(u.x, 1, u.z, spec.color, 3, this.fxr);
+        }
+        if (attack.world === 'snowpeak') sq.freezeTimer = Math.max(sq.freezeTimer, 1.25);
+        if (attack.world === 'spooky') sq.shrinkTimer = Math.max(sq.shrinkTimer, 1.25);
+        if (attack.world === 'beach' || attack.world === 'citadel') this.knockBack(m, sq, 4);
+        if (sq.isPlayer) {
+          this.vfx.spawnDamage(sq.x, 2.8, sq.z, spec.damage, '#ff8170', 1.2);
+          if (!this.reducedMotion) this.cameraShake = 0.36;
+        }
+        this.cleanupDeadUnits(sq, null, m);
+      }
+      this.uiSyncAccum = 1;
+    }
+    return true;
   }
 
   private updateMonsters(dt: number, elapsed: number): void {
@@ -4120,6 +4480,11 @@ export class MatchEngine {
       }
       if (m.kind === 'slime') {
         m.mesh.scale.y = 0.9 + Math.sin(elapsed * 5.2 + m.x) * 0.12;
+      }
+
+      if (m.pinata) {
+        m.pinata.update(dt, m.hp / m.maxHp, !this.reducedMotion && this.isInView(m.x, 2, m.z, 6));
+        continue;
       }
 
       if (m.kind === 'hatchling') {
@@ -4164,6 +4529,13 @@ export class MatchEngine {
       const inReach = nearestSq !== null && nearestDist <= m.radius + 2.5;
       const preyAtHome = nearestSq !== null
         && Math.hypot(nearestSq.x - m.homeX, nearestSq.z - m.homeZ) < leash + m.radius + 2;
+      if (m.special) {
+        const canStart = preyAtHome && (m.special.spec.target === 'prey' || nearestDist < m.special.spec.radius);
+        if (this.updateBossAttack(m, m.special, canStart ? nearestSq : null, dt)) {
+          if (!this.reducedMotion && this.isInView(m.x, 2, m.z, 7)) m.special.motion?.tick(dt, false);
+          continue;
+        }
+      }
       let goal: { x: number; z: number } | null = null;
       if (nearestSq && preyAtHome && nearestDist > m.radius + 1.8) goal = nearestSq;
       else if (!inReach && homeDist > 0.4) goal = { x: m.homeX, z: m.homeZ };
@@ -4176,8 +4548,12 @@ export class MatchEngine {
         const len = Math.max(0.01, Math.hypot(dx, dz));
         this.moveOnGround(m, (dx / len) * spd * dt, (dz / len) * spd * dt);
       }
+      if (m.special?.motion && !this.reducedMotion && this.isInView(m.x, 2, m.z, 7)) {
+        if (inReach && m.attackTimer <= 0) m.special.motion.strike();
+        m.special.motion.tick(dt, !!goal);
+      }
       const hop = goal ? Math.abs(Math.sin(elapsed * 9 + m.homeX)) * 0.12 : 0;
-      m.mesh.position.set(m.x, m.kind === 'boss' ? Math.sin(elapsed * 2.5) * 0.15 : hop, m.z);
+      m.mesh.position.set(m.x, m.special?.motion ? 0 : hop, m.z);
 
       if (nearestSq && inReach && m.attackTimer <= 0) {
         let victim: SquadUnit | null = null;
@@ -4193,10 +4569,32 @@ export class MatchEngine {
           m.attackTimer = m.attackCooldown;
           victim.hp -= m.damage;
           victim.hitFlashTimer = 0.14;
-          this.vfx.spawnSparks(victim.x, 1.0, victim.z, '#ef4444', 4, this.rng);
+          this.vfx.spawnSparks(victim.x, 1.0, victim.z, '#ef4444', 4, this.fxr);
           if (victim.hp <= 0) this.cleanupDeadUnits(nearestSq, null, m);
         }
       }
+    }
+  }
+
+  private updateGardens(dt: number): void {
+    for (const site of this.gardens) {
+      const sq = site.step(this.squads, dt, this.matchElapsed, this.reducedMotion);
+      if (!sq) continue;
+      if (site.kind === 'hive') {
+        sq.bees = beeLimit(sq);
+        if (sq.isPlayer) this.sound.heroAbility('bea');
+      } else {
+        const mavis = sq.units.find(u => u.heroId === 'mavis' && u.fused) ?? sq.units.find(u => u.heroId === 'mavis')!;
+        const {coins,gems} = harvest(this.rng, !site.remaining, mavis.level);
+        this.spawnLootBurst(site.x, site.z, 'coin', coins, 2);
+        this.spawnLootBurst(site.x, site.z, 'gem', gems * (mavis.fused ? 2 : 1), 2);
+        if (mavis.level >= 3) this.healSquad(sq, mavis.fused ? 300 : 150);
+        sq.carrots++;
+        if (sq.isPlayer) this.sound.pickup('carrot');
+      }
+      this.vfx.spawnSparks(site.x,1,site.z,'#ffde41',8,this.fxr);
+      if (sq.isPlayer) this.vfx.spawnFloatingText(site.x,2.4,site.z,
+        site.kind === 'hive' ? '¡ENJAMBRE!' : site.remaining ? (3 - site.remaining) + '/3' : '¡COSECHA!', '#fff085',1);
     }
   }
 
@@ -4222,7 +4620,8 @@ export class MatchEngine {
     for (let i = 0; i < count; i++) {
       const angle = this.rng() * Math.PI * 2;
       const spd = 1.6 + this.rng() * spread;
-      const item = this.spawnLootItem(x, z, kind);
+      const spell = kind === 'spell' ? SPELLS[Math.floor(this.rng() * SPELLS.length)].id : undefined;
+      const item = this.spawnLootItem(x, z, kind, spell);
       item.vx = Math.cos(angle) * spd;
       item.vy = 5.6 + this.rng() * 3.4;
       item.vz = Math.sin(angle) * spd;
@@ -4248,6 +4647,26 @@ export class MatchEngine {
     };
     this.loot.push(entity);
     return entity;
+  }
+
+  private collectFood(sq: Squad, item: Food): void {
+    sq.menu.add(item);
+    if (item === 'pancakes') this.healSquad(sq, 450, false);
+    if (item === 'candy') sq.boots = sq.maxBoots;
+    if (item === 'pumpkin') sq.rageTimer = Math.max(sq.rageTimer, 5);
+    const complete = sq.menu.size === FOODS.length;
+    if (complete) {
+      sq.feasts++;
+      sq.gems += 12;
+      sq.menu.clear();
+      this.vfx.spawnRing(sq.x, sq.z, '#ffb638', .5, 6, .5);
+      this.vfx.spawnSparks(sq.x, 1, sq.z, '#ffda39', 16, this.fxr);
+    }
+    if (!sq.isPlayer) return;
+    this.sound.pickup(item);
+    if (complete) this.sound.chestOpen();
+    if (complete || item !== 'pancakes') this.vfx.spawnFloatingText(sq.x, 3.6, sq.z,
+      complete ? '¡FESTÍN! +12 💎' : item === 'candy' ? '¡TURBO LLENO!' : '¡FURIA 5 s!', '#ffea70', 1.15);
   }
 
   private updateLoot(dt: number): void {
@@ -4281,24 +4700,40 @@ export class MatchEngine {
 
       // The closest squad attracts it and keeps it.
       let sq: Squad | null = null;
-      let d = 5.4;
+      let nearestDistSq = 5.4 ** 2;
       for (const other of this.squads) {
         if (!other.alive) continue;
-        const dist = Math.hypot(other.x - l.x, other.z - l.z);
-        if (dist < d) {
-          d = dist;
+        const distSq = (other.x - l.x) ** 2 + (other.z - l.z) ** 2;
+        if (distSq < nearestDistSq) {
+          nearestDistSq = distSq;
           sq = other;
         }
       }
       if (sq) {
+        const d = Math.sqrt(nearestDistSq);
         if (l.age > 0.2) {
-          const pull = (1 - d / 5.4) * 20 * dt;
-          l.x += ((sq.x - l.x) / Math.max(0.05, d)) * pull;
-          l.z += ((sq.z - l.z) / Math.max(0.05, d)) * pull;
+          // A squad across a canal can leave before pickup. Slide along the bank
+          // instead of stranding the drop in water or inside a cliff.
+          const weight = Math.min(1, (1 - d / 5.4) * 20 * dt / Math.max(0.05, d));
+          const nx = l.x + (sq.x - l.x) * weight;
+          const nz = l.z + (sq.z - l.z) * weight;
+          if (!map || isWalkableWorldPos(map, nx, l.z)) l.x = nx;
+          if (!map || isWalkableWorldPos(map, l.x, nz)) l.z = nz;
         }
         if (d < 2.35 && l.age > 0.14) {
           l.collected = true;
-          if (l.kind === 'coin') {
+          if (l.kind === 'stick') {
+            sq.sticks++;
+            if (sq.sticks % sticksPerKey === 0) {
+              sq.freeChestKeys++;
+              if (sq.isPlayer) {
+                this.sound.keyPickup();
+                this.vfx.spawnFloatingText(sq.x, 3, sq.z, '¡LLAVE GRATIS!', '#ffe454', 1.2);
+              }
+            } else if (sq.isPlayer) this.sound.coin();
+          } else if (isFood(l.kind)) {
+            this.collectFood(sq, l.kind);
+          } else if (l.kind === 'coin') {
             sq.coins += 1;
             if (sq.isPlayer) {
               this.matchCoinsCollected += 1;
@@ -4336,8 +4771,14 @@ export class MatchEngine {
           } else if (l.kind === 'boot') {
             sq.boots = Math.min(sq.maxBoots, sq.boots + 1.0);
             if (sq.isPlayer) {
-              this.sound.boot();
+              this.sound.pickup('boot');
               this.vfx.spawnFloatingText(sq.x, 2.3, sq.z, '⚡ +TURBO', '#38bdf8', 1.0);
+            }
+          } else if (l.kind === 'fusionKey') {
+            sq.fusionKeys++;
+            if (sq.isPlayer) {
+              this.sound.keyPickup();
+              this.vfx.spawnFloatingText(sq.x, 3.2, sq.z, '★ ¡LLAVE DE FUSIÓN!', '#f5adff', 1.25);
             }
           } else if (l.kind === 'key') {
             sq.freeChestKeys += 1;
@@ -4346,11 +4787,12 @@ export class MatchEngine {
               this.vfx.spawnFloatingText(sq.x, 2.6, sq.z, '🗝️ +LLAVE GRATIS', '#fde047', 1.2);
             }
           } else if (l.kind === 'heart') {
-            this.healSquad(sq, 260);
+            this.healSquad(sq, rules.heart, false, rules.FUSION_HEART_HEAL_MULTIPLIER);
+            if (sq.isPlayer) this.sound.pickup('heart');
           } else if (l.kind === 'spell' && l.spellId) {
             this.giveSpellToSquad(sq, l.spellId);
             if (sq.isPlayer) {
-              this.sound.gem();
+              this.sound.pickup('spell_pickup');
               const sp = SPELL_BY_ID[l.spellId];
               this.vfx.spawnFloatingText(sq.x, 2.4, sq.z, `${sp.icon} ${sp.name}`, sp.color, 1.05);
             }
@@ -4428,6 +4870,10 @@ export class MatchEngine {
           if (z.spellId === 'curacion' && Math.hypot(owner.x - z.x, owner.z - z.z) <= z.radius + 1.5) {
             this.healSquad(owner, 185);
           }
+          if (z.spellId === 'station' && Math.hypot(owner.x-z.x,owner.z-z.z) <= z.radius) {
+            this.healSquad(owner, z.radius > 5 ? 220 : 150);
+            this.vfx.spawnRing(z.x,z.z,'#8aff98',.6,z.radius,.48);
+          }
           if (z.spellId === 'hielo') {
             for (const other of this.squads) {
               if (other.id === owner.id || !other.alive) continue;
@@ -4504,6 +4950,19 @@ export class MatchEngine {
       else if (q.type === 'collect_coins') q.current = Math.min(q.target, q.current + this.matchCoinsCollected);
     }
 
+    // Finalise only completed rounds. Restarting or returning early awards nothing.
+    const worldId = this.currentMap!.theme.id;
+    const completed = this.profile.hunts[worldId] ?? [];
+    const newHunts = [...this.huntGoals].filter(goal => !completed.includes(goal));
+    this.profile.hunts[worldId] = [...completed, ...newHunts];
+    const id = routeId(worldId, this.currentMap!.layout);
+    const previousBest = this.profile.routeRecords[id] ?? 0;
+    const treasures = this.treasure?.found ?? 0;
+    const routeReward = treasures === 3 && previousBest < 3 ? ROUTE_REWARD : 0;
+    if (treasures > previousBest) this.profile.routeRecords[id] = treasures;
+    this.profile.starTokens += newHunts.length * HUNT_REWARD + routeReward;
+    const collection = settleBook(this.profile.monsters, this.roundBook);
+    this.profile.portalEnergy += collection.energy;
     this.profile.matchesPlayed += 1;
     if (isWin) this.profile.wins += 1;
     if (isTop5) this.profile.top5Finishes += 1;
@@ -4530,7 +4989,12 @@ export class MatchEngine {
       brokenStreakBeforeLoss,
       chestMultiplierUsed,
       modifier: this.activeModifier,
-      worldId: this.balance.selectedWorld,
+      worldId,
+      collection, newHunts,
+      treasures, routeReward,
+      feasts: ps?.feasts ?? 0,
+      melted: this.elements.melted,
+      fastDigs: this.treasure?.fast ?? 0,
       leaderboard: sorted.map((s) => ({
         name: s.name,
         gems: s.gems,
@@ -4543,6 +5007,7 @@ export class MatchEngine {
     this.pendingOffer = null;
     this.targetLockRing.visible = false;
     this.screen = 'results';
+    this.frameDirty = true;
     this.sound.battleEnd();
     this.emitSnapshot();
   }
@@ -4579,42 +5044,17 @@ export class MatchEngine {
 
   // ===== 2D World Overlay (Chunky Cartoon Badges, Unit HP Bars, Chest Prices) =====
 
-  private syncOverlaySize(): void {
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    if (this.overlayCanvas.width !== w || this.overlayCanvas.height !== h) {
-      this.overlayCanvas.width = w;
-      this.overlayCanvas.height = h;
-      this.overlayBlank = true;
-    }
-    this.overlayCtx.setTransform(w / this.viewWidth, 0, 0, h / this.viewHeight, 0, 0);
+  private projectToScreen(x: number, y: number, z: number): ScreenPoint {
+    return this.labels.project(this.camera, x, y, z);
   }
 
-  private overlayBlank = true;
-
-  private clearOverlayCanvas(): void {
-    if (this.overlayBlank) return;
-    this.overlayBlank = true;
-    this.overlayCtx.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
-  }
-
-  private projectToScreen(x: number, y: number, z: number): { sx: number; sy: number; visible: boolean } {
-    const vec = this.projectTmp.set(x, y, z).project(this.camera);
-    const w = this.viewWidth;
-    const h = this.viewHeight;
-    const sx = (vec.x * 0.5 + 0.5) * w;
-    const sy = (-vec.y * 0.5 + 0.5) * h;
-    // The margin leaves room for labels that are wider than their anchor point.
-    const onScreen = sx > -160 && sx < w + 160 && sy > -60 && sy < h + 60;
-    return { sx, sy, visible: onScreen && vec.z >= -1 && vec.z <= 1 };
-  }
-
+  /** Decides which labels the arena shows this frame; WorldLabels draws them. */
   private drawWorldOverlay(): void {
     this.camera.updateMatrixWorld();
-    const ctx = this.overlayCtx;
-    this.overlayBlank = false;
-    ctx.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
-    if (!this.playerSquad) return;
+    const labels = this.labels;
+    labels.begin();
+    const ps = this.playerSquad;
+    if (!ps) return;
 
     let leaderId = '';
     let leaderGems = 0;
@@ -4625,184 +5065,125 @@ export class MatchEngine {
       }
     }
 
-    const coinReady = this.hudSpriteCoin.complete && this.hudSpriteCoin.naturalWidth > 0;
-    const gemReady = this.hudSpriteGem.complete && this.hudSpriteGem.naturalWidth > 0;
-    const keyReady = this.hudSpriteKey.complete && this.hudSpriteKey.naturalWidth > 0;
-
-    // 1. Official Squad Busters Chest Price Bubbles (SquadLatin + real APK Coin/Key icon)
+    // 1. Chest prices (the draft already shows the selected chest)
+    const fusion = ps.fusionKeys > 0;
     for (const c of this.chests) {
       if (!c.ready) continue;
-      if (Math.hypot(c.x - this.playerSquad.x, c.z - this.playerSquad.z) > 30) continue;
-      const p = this.projectToScreen(c.x, 2.35, c.z);
+      if (Math.hypot(c.x - ps.x, c.z - ps.z) > 30) continue;
+      if (this.pendingOffer?.chestId === c.id) continue;
+      const underfoot = Math.hypot(c.x - ps.x, c.z - ps.z) < 3.5;
+      const p = this.projectToScreen(c.x, underfoot ? 4.65 : 2.35, c.z);
       if (!p.visible) continue;
-      const playerCost = getNextChestCost(this.playerSquad, this.balance, this.activeModifier, c.rarity);
-      const isFree = playerCost === 0 || this.playerSquad.freeChestKeys > 0;
-      const canAfford = isFree || this.playerSquad.coins >= playerCost;
-      const numText = isFree ? 'GRATIS' : String(playerCost);
-      const sprite = isFree ? (keyReady ? this.hudSpriteKey : null) : coinReady ? this.hudSpriteCoin : null;
-
-      ctx.save();
-      ctx.font = '900 15px "SquadLatin", "SupercellText", system-ui, sans-serif';
-      const icoSize = sprite ? 18 : 0;
-      const gap = sprite ? 4 : 0;
-      const textW = ctx.measureText(numText).width;
-      const tw = Math.max(46, textW + icoSize + gap + 18);
-      const th = 27;
-      const rx = p.sx - tw / 2;
-      const ry = p.sy - th / 2;
-
-      ctx.fillStyle = isFree ? '#f59e0b' : canAfford ? '#22c55e' : 'rgba(30, 41, 59, 0.88)';
-      ctx.strokeStyle = '#1a1126';
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.roundRect(rx, ry, tw, th, 11);
-      ctx.fill();
-      ctx.stroke();
-
-      if (canAfford) {
-        ctx.strokeStyle = isFree ? '#fef08a' : '#86efac';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(rx + 2, ry + 2, tw - 4, th - 4, 9);
-        ctx.stroke();
-      }
-
-      const contentW = icoSize + gap + textW;
-      let cursorX = p.sx - contentW / 2;
-      if (sprite) {
-        ctx.drawImage(sprite, cursorX, p.sy - icoSize / 2, icoSize, icoSize);
-        cursorX += icoSize + gap;
-      }
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = '#1a1126';
-      ctx.strokeText(numText, cursorX, p.sy + 0.5);
-      ctx.fillStyle = isFree ? '#ffffff' : canAfford ? '#fef08a' : '#cbd5e1';
-      ctx.fillText(numText, cursorX, p.sy + 0.5);
-      ctx.restore();
+      const playerCost = getNextChestCost(ps, this.balance, this.activeModifier, c.rarity);
+      const free = playerCost === 0 || ps.freeChestKeys > 0;
+      labels.chestPrice(p, {
+        text: fusion ? 'FUSIÓN' : free ? 'GRATIS' : String(playerCost),
+        icon: !free ? 'coin' : fusion ? 'fusion-key' : 'key',
+        fusion,
+        free,
+        affordable: free || ps.coins >= playerCost,
+      });
     }
 
-    // 2. Monster HP bars
+    // 2. Monster health bars
     for (const m of this.monsters) {
       if (!m.alive) continue;
-      if (m.hp >= m.maxHp && m.kind !== 'boss') continue;
-      if (Math.hypot(m.x - this.playerSquad.x, m.z - this.playerSquad.z) > 28) continue;
-      const p = this.projectToScreen(m.x, m.kind === 'boss' ? 4.5 : 2.3, m.z);
+      if (m.hp >= m.maxHp && m.kind !== 'boss' && !m.pinata?.tier) continue;
+      if (Math.hypot(m.x - ps.x, m.z - ps.z) > 28) continue;
+      const p = this.projectToScreen(m.x, m.pinata ? m.pinata.height + .4 : m.kind === 'boss' ? 4.5 : 2.3, m.z);
       if (!p.visible) continue;
-      const bw = m.kind === 'boss' ? 88 : 50;
-      const bh = m.kind === 'boss' ? 10 : 7;
-      const ratio = Math.max(0, m.hp / m.maxHp);
-      ctx.fillStyle = '#1a1126';
-      ctx.beginPath();
-      ctx.roundRect(p.sx - bw / 2 - 2, p.sy - 2, bw + 4, bh + 4, 5);
-      ctx.fill();
-      ctx.fillStyle = m.kind === 'boss' ? '#ef4444' : '#f97316';
-      ctx.beginPath();
-      ctx.roundRect(p.sx - bw / 2, p.sy, bw * ratio, bh, 3);
-      ctx.fill();
+      labels.monsterBar(p, Math.max(0, m.hp / m.maxHp), m.kind === 'boss', m.pinata ? '#ff4ab5' : m.kind === 'boss' ? '#ef4444' : '#f97316');
     }
 
-    // 3. Individual Injured Unit Mini HP Bars + Authentic Squad Busters 1.0 Floating Name & Green Gem Badge
+    // 3. Injured heroes (toggleable in Settings) and squad nameplates
     for (const sq of this.squads) {
       if (!sq.alive) continue;
-      if (!sq.isPlayer && Math.hypot(sq.x - this.playerSquad.x, sq.z - this.playerSquad.z) > 32) {
-        continue;
-      }
-
-      // Mini HP bars on injured individual units (toggleable in Settings!)
+      if (!sq.isPlayer && Math.hypot(sq.x - ps.x, sq.z - ps.z) > 32) continue;
       if (this.profile.settings.showUnitHpBars && sq.units.length > 1) {
         for (const u of sq.units) {
           if (u.hp >= u.maxHp * 0.98) continue;
           const up = this.projectToScreen(u.x, u.fused ? 2.8 : 2.1, u.z);
-          if (!up.visible) continue;
-          const w = u.fused ? 36 : 24;
-          ctx.fillStyle = '#1a1126';
-          ctx.fillRect(up.sx - w / 2 - 1, up.sy - 1, w + 2, 6);
-          ctx.fillStyle = sq.isPlayer ? '#4ade80' : '#fb7185';
-          ctx.fillRect(up.sx - w / 2, up.sy, w * Math.max(0, u.hp / u.maxHp), 4);
+          if (up.visible) labels.unitBar(up, Math.max(0, u.hp / u.maxHp), u.fused, sq.isPlayer);
         }
       }
-
       const p = this.projectToScreen(sq.x, 3.3, sq.z);
       if (!p.visible) continue;
       const hp = getSquadTotalHp(sq);
-      const ratio = hp.max > 0 ? Math.max(0, hp.current / hp.max) : 0;
-      const isLeader = sq.id === leaderId && sq.gems > 0;
-      const nameLabel = isLeader ? `★ ${sq.name}` : sq.name;
-      const gemText = String(sq.gems);
-
-      ctx.save();
-      // Floating Squad Name (crisp outlined SquadLatin, no bulky box!)
-      ctx.font = '900 13px "SquadLatin", "SupercellText", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#1a1126';
-      ctx.strokeText(nameLabel, p.sx, p.sy - 29);
-      ctx.fillStyle = sq.isPlayer ? '#fef08a' : isLeader ? '#fde047' : '#ffffff';
-      ctx.fillText(nameLabel, p.sx, p.sy - 29);
-
-      // Authentic Green Gem Pill Badge right below name
-      ctx.font = '900 13px "SquadLatin", "SupercellText", system-ui, sans-serif';
-      const gIco = gemReady ? 16 : 0;
-      const gGap = gemReady ? 4 : 0;
-      const gW = ctx.measureText(gemText).width;
-      const pillW = Math.max(46, gIco + gGap + gW + 16);
-      const pillH = 21;
-      const pillX = p.sx - pillW / 2;
-      const pillY = p.sy - 19;
-
-      ctx.fillStyle = sq.isPlayer ? '#16a34a' : '#0f766e';
-      ctx.strokeStyle = isLeader ? '#fde047' : '#1a1126';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.roundRect(pillX, pillY, pillW, pillH, 9);
-      ctx.fill();
-      ctx.stroke();
-
-      let gx = p.sx - (gIco + gGap + gW) / 2;
-      if (gemReady) {
-        ctx.drawImage(this.hudSpriteGem, gx, pillY + (pillH - gIco) / 2, gIco, gIco);
-        gx += gIco + gGap;
-      }
-      ctx.textAlign = 'left';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#1a1126';
-      ctx.strokeText(gemText, gx, pillY + pillH / 2 + 0.5);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(gemText, gx, pillY + pillH / 2 + 0.5);
-
-      // Chunky outlined Squad HP bar
-      ctx.fillStyle = '#1a1126';
-      ctx.beginPath();
-      ctx.roundRect(p.sx - 38, p.sy + 4, 76, 8, 4);
-      ctx.fill();
-      ctx.fillStyle = sq.isPlayer ? '#4ade80' : '#ef4444';
-      ctx.beginPath();
-      ctx.roundRect(p.sx - 36, p.sy + 5.5, 72 * ratio, 5, 2.5);
-      ctx.fill();
-      ctx.restore();
+      const leader = sq.id === leaderId && sq.gems > 0;
+      labels.nameplate(p, {
+        name: (leader ? '★ ' : '') + sq.name + (sq.rings ? ' 💍×' + sq.rings : ''),
+        gems: sq.gems,
+        health: hp.max > 0 ? Math.max(0, hp.current / hp.max) : 0,
+        mine: sq.isPlayer,
+        leader,
+      });
     }
 
-    // 4. Floating Comic Popups (Official SquadLatin)
+    // 4. Popups
     for (const f of this.vfx.floatingTexts) {
       const p = this.projectToScreen(f.x, f.y, f.z);
-      if (!p.visible) continue;
-      // Pops in a little oversized, stays readable and only then fades out.
-      const t = f.age / f.lifetime;
-      const alpha = Math.min(1, Math.max(0, (1 - t) / 0.45));
-      const pop = 1 + 0.45 * Math.max(0, 1 - f.age / 0.12);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.font = `900 ${Math.round(16 * f.scale * pop)}px "SquadLatin", "SupercellText", system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 4.5;
-      ctx.strokeStyle = '#1a1126';
-      ctx.strokeText(f.text, p.sx, p.sy);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, p.sx, p.sy);
-      ctx.restore();
+      if (p.visible) labels.popup(p, f);
+    }
+
+    // 5. Guide arrow. A ground-projected bearing stays accurate even when the camera lags behind a dash.
+    if (!ps.alive || !this.currentMap) return;
+    const mine = this.currentMap.minePos;
+    let goal: { x: number; z: number } | undefined;
+    let title = 'JEFE';
+    if (ps.inVines) goal = mine;
+    else if (this.pendingOffer || this.countdownSeconds) return;
+    else if (this.waypoint) {
+      goal = this.waypoint;
+      title = 'MARCA';
+    } else if (this.rings) {
+      goal = this.ringTarget();
+      title = goal && 'rings' in goal ? 'PORTADOR' : 'ANILLO';
+      if (goal && Math.hypot(goal.x - ps.x, goal.z - ps.z) < 6) return;
+    } else if (this.treasure?.target) {
+      goal = this.treasure.target;
+      title = 'TESORO';
+      if (Math.hypot(goal.x - ps.x, goal.z - ps.z) < 4.5) {
+        const progress = this.treasure.progress;
+        labels.digCard(this.projectToScreen(goal.x, 0, goal.z), progress > 0 ? 'CAVANDO ' + Math.floor(progress * 100) + ' %'
+          : Math.hypot(goal.x - ps.x, goal.z - ps.z) <= 2.4 ? '¡DETENTE!' : 'ACÉRCATE A LA X', progress);
+        return;
+      }
+    }
+    else if (this.quarry) {
+      goal = this.nearestQuarry();
+      title = 'LIBRO';
+      if (goal && Math.hypot(goal.x - ps.x, goal.z - ps.z) < 6) return;
+    }
+    else if (this.activeModifier === 'pinata_party' && !this.pendingOffer && !this.countdownSeconds) {
+      let best = Infinity;
+      for (const m of this.giants) {
+        if (!m.alive || this.insideVines(m.x, m.z, 0)) continue;
+        const d = Math.hypot(m.x - ps.x, m.z - ps.z);
+        if (d < best) { best = d; goal = m; }
+      }
+      if (best < 12) return;
+      title = 'PIÑATA';
+    }
+    else if ((this.activeModifier === 'gigantes_centro' || this.activeModifier === 'deshielo') && !this.pendingOffer && !this.countdownSeconds) {
+      let best = Infinity;
+      for (const boss of this.bosses) {
+        if (!boss.alive || this.insideVines(boss.x, boss.z, 0)) continue;
+        const d = Math.hypot(boss.x - ps.x, boss.z - ps.z);
+        if (d < best) { best = d; goal = boss; }
+      }
+      if (best < 12) return;
+    }
+    if (goal) {
+      const origin = this.projectToScreen(ps.x, 0, ps.z);
+      const dir = this.navigator?.direction('guide', ps.x, ps.z, goal.x, goal.z);
+      const target = dir ? this.projectToScreen(ps.x + dir.x * 3, 0, ps.z + dir.z * 3)
+        : this.projectToScreen(goal.x, 0, goal.z);
+      labels.guideArrow(origin, Math.atan2(target.sy - origin.sy, target.sx - origin.sx), {
+        distance: Math.ceil(Math.hypot(goal.x - ps.x, goal.z - ps.z) - (ps.inVines ? this.vineRadius : 0)),
+        title,
+        color: ps.inVines ? '#a4ffda' : this.waypoint ? '#76ecff' : '#ffda45',
+        escaping: ps.inVines,
+      });
     }
   }
 
@@ -4813,82 +5194,39 @@ export class MatchEngine {
   }
 
   private drawMinimap(): void {
-    if (!this.minimapVisible) return;
-    const ctx = this.minimapCtx;
-    const size = this.minimapCanvas.width;
-    const half = size / 2;
-    const mapHalf = (this.currentMap?.worldSize ?? 128) / 2;
-    const scale = (half - 6) / mapHalf;
+    if (!this.minimapVisible || !this.currentMap) return;
+    this.paintRadar(this.minimapCtx, false);
+  }
 
-    ctx.clearRect(0, 0, size, size);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-    ctx.fillStyle = '#2d6a32';
-    ctx.fill();
-    ctx.clip();
+  setWaypoint(point: { u: number; v: number } | null): void {
+    if (this.screen !== 'paused' || !this.navigator || !this.currentMap) return;
+    const size = this.currentMap.worldSize;
+    this.waypoint = point ? this.navigator.nearestWalkable((point.u - .5) * size, (point.v - .5) * size) : null;
+    this.drawMinimap();
+    this.frameDirty = true;
+  }
 
-    // Draw real map water/cliffs lightly on minimap (static: rasterised once per map/size, then blitted)
-    if (this.currentMap) {
-      if (!this.minimapTerrain || this.minimapTerrainKey !== this.currentMap || this.minimapTerrain.width !== size) {
-        const layer = document.createElement('canvas');
-        layer.width = size;
-        layer.height = size;
-        const lctx = layer.getContext('2d');
-        if (lctx) {
-          const step = 2;
-          const cell = (size / this.currentMap.width) * step;
-          lctx.fillStyle = 'rgba(20, 60, 80, 0.55)';
-          for (let y = 0; y < this.currentMap.height; y += step) {
-            for (let x = 0; x < this.currentMap.width; x += step) {
-              if (!this.currentMap.walkable[y][x]) {
-                lctx.fillRect((x / this.currentMap.width) * size, (y / this.currentMap.height) * size, cell, cell);
-              }
-            }
-          }
-        }
-        this.minimapTerrain = layer;
-        this.minimapTerrainKey = this.currentMap;
+  get hazardHint(): string {
+    return this.currentMap?.traps ? trapInfo[this.currentMap.traps.kind].hint : '';
+  }
+
+  paintRadar(ctx: CanvasRenderingContext2D, large: boolean): string {
+    const map = this.currentMap, ps = this.playerSquad;
+    if (!ps || !map || !this.navigator) return '';
+    const treasure = this.treasure?.target;
+    const quarry = this.nearestQuarry();
+    const goal = ps.inVines ? map.minePos : this.waypoint ?? treasure ?? quarry ?? this.ringTarget();
+    if (goal) {
+      const cell = [ps.x,ps.z,goal.x,goal.z].map(n => Math.floor(n / 2)).join(',');
+      if (this.guidance?.goal !== goal || this.guidance.cell !== cell) {
+        this.guidance = { cell, goal, path: this.navigator.route(ps.x, ps.z, goal) };
       }
-      ctx.drawImage(this.minimapTerrain, 0, 0);
-    }
-
-    const mineX = half + (this.currentMap?.minePos.x ?? 0) * scale;
-    const mineZ = half + (this.currentMap?.minePos.z ?? 0) * scale;
-
-    // Closing Vine circle
-    ctx.strokeStyle = '#c084fc';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(mineX, mineZ, Math.max(4, this.vineRadius * scale), 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Central Gem Mine
-    ctx.fillStyle = '#34d399';
-    ctx.beginPath();
-    ctx.arc(mineX, mineZ, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Chests colored by rarity!
-    for (const c of this.chests) {
-      if (!c.ready) continue;
-      ctx.fillStyle = c.rarity === 'epic' ? '#d946ef' : c.rarity === 'rare' ? '#fb923c' : '#38bdf8';
-      ctx.fillRect(half + c.x * scale - 2, half + c.z * scale - 2, 4, 4);
-    }
-
-    // Squads
-    for (const sq of this.squads) {
-      if (!sq.alive) continue;
-      ctx.fillStyle = sq.isPlayer ? '#fde047' : '#ef4444';
-      ctx.beginPath();
-      ctx.arc(half + sq.x * scale, half + sq.z * scale, sq.isPlayer ? 5 : 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#1a1126';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-
-    ctx.restore();
+    } else this.guidance = undefined;
+    drawRadar(ctx, map, this.vineRadius, this.chests, this.squads, this.bosses, this.loot,
+      this.guidance?.path, treasure, this.waypoint, large, this.gardens, quarry, this.rings?.ground, this.giants);
+    if (!this.waypoint) return '';
+    const metres = Math.ceil(Math.hypot(this.waypoint.x - ps.x, this.waypoint.z - ps.z));
+    return this.insideVines(this.waypoint.x, this.waypoint.z, 0) ? 'Marca en las enredaderas' : 'Marca a ' + metres + ' m';
   }
 
   // ===== Helpers & Snapshot =====
@@ -4897,6 +5235,10 @@ export class MatchEngine {
     return [...this.squads]
       .sort((a, b) => {
         if (a.alive !== b.alive) return a.alive ? -1 : 1;
+        if (!a.alive && this.balance.gameMode === 'showdown') {
+          const survival = (b.bustedAt ?? 0) - (a.bustedAt ?? 0);
+          if (survival) return survival;
+        }
         if (b.gems !== a.gems) return b.gems - a.gems;
         return (b.bustedAt ?? 9999) - (a.bustedAt ?? 9999);
       })
@@ -4913,19 +5255,39 @@ export class MatchEngine {
   getSnapshot(): EngineSnapshot {
     const leaderboard = this.getSortedLeaderboard();
     const pIdx = leaderboard.findIndex((s) => s.isPlayer);
+    let nextChestRarity = this.pendingOffer?.rarity ?? this.chestPhase;
+    // An unaffordable chest has no offer, but its price still matters to the player.
+    if (!this.pendingOffer && this.playerSquad) {
+      let nearest = 3.5 ** 2;
+      for (const chest of this.chests) {
+        if (!chest.ready) continue;
+        const d2 = (chest.x - this.playerSquad.x) ** 2 + (chest.z - this.playerSquad.z) ** 2;
+        if (d2 > nearest) continue;
+        nearest = d2;
+        nextChestRarity = chest.rarity;
+      }
+    }
     const nextChestCost = this.playerSquad
-      ? getNextChestCost(this.playerSquad, this.balance, this.activeModifier, this.pendingOffer?.rarity ?? this.chestPhase)
+      ? getNextChestCost(this.playerSquad, this.balance, this.activeModifier, nextChestRarity)
       : this.balance.chestCostCurve[0];
 
-    let nearbyBoss: { name: string; hp: number; maxHp: number } | null = null;
+    let nearbyBoss: EngineSnapshot['nearbyBoss'] = null;
     if (this.playerSquad && this.playerSquad.alive) {
       let bestDist = 24;
       for (const m of this.monsters) {
         if (!m.alive || (m.kind !== 'boss' && m.kind !== 'golem')) continue;
         const d = Math.hypot(m.x - this.playerSquad.x, m.z - this.playerSquad.z);
-        if (d < bestDist) {
-          bestDist = d;
+        const attack = m.special;
+        const danger = !!attack?.remaining && attack.contains(this.playerSquad);
+        // A threat takes priority over a closer golem, then the earliest impact wins.
+        const score = danger ? attack!.remaining - 50 : d < 16 && attack ? d - 20 : d;
+        if (score < bestDist) {
+          bestDist = score;
           nearbyBoss = {
+            action: attack?.remaining ? attack.spec.name + ' · ' + attack.remaining.toFixed(1) + ' s'
+              : attack?.recovery ? 'Daño ×1,5 · ' + attack.recovery.toFixed(1) + ' s' : '',
+            danger,
+            vulnerable: !!attack?.recovery,
             name: m.customLabel ?? (m.kind === 'boss' ? '👹 MEGA JEFE' : '🪨 GÓLEM DE GEMAS'),
             hp: Math.max(0, Math.round(m.hp)),
             maxHp: Math.round(m.maxHp),
@@ -4935,10 +5297,14 @@ export class MatchEngine {
     }
 
     return {
-      screen: this.screen,
+      screen: this.currentScreen,
       profile: { ...this.profile },
       balance: { ...this.balance },
       activeModifier: this.activeModifier,
+      nextRing: this.rings?.untilNext(this.matchElapsed, this.remainingSeconds) ?? null,
+      treasure: this.treasure ? { found: this.treasure.found, seconds: Math.ceil(this.treasure.seconds), active: !!this.treasure.target } : null,
+      melted: this.elements.melted,
+      huntCount: new Set([...(this.profile.hunts[this.balance.selectedWorld] ?? []), ...this.huntGoals]).size,
       activeWorld: this.balance.selectedWorld,
       remainingSeconds: this.remainingSeconds,
       matchElapsed: this.matchElapsed,
@@ -4950,6 +5316,7 @@ export class MatchEngine {
       leaderboard,
       pendingOffer: this.pendingOffer,
       nextChestCost,
+      nextChestRarity,
       nearbyBoss,
       killFeed: [...this.killFeed],
       result: this.lastResult,
@@ -4957,6 +5324,7 @@ export class MatchEngine {
   }
 
   private emitSnapshot(): void {
+    if (this.offerProxy) return;
     this.onStateChange?.(this.getSnapshot());
   }
 
@@ -4992,7 +5360,7 @@ export class MatchEngine {
     this.viewHeight = height;
     resizeRenderer(this.renderer, this.camera, width, height, dpr);
     this.grading.resize(width, height, dpr);
-    this.syncOverlaySize();
+    this.labels.resize(this.canvas.width, this.canvas.height, width, height);
     this.frameDirty = true;
   }
 
@@ -5008,15 +5376,22 @@ export class MatchEngine {
     this.flushReleasedObjects();
     this.syncRenderSize();
     if (this.preparing) return;
-    if (this.warmup.pending > 0 && this.screen !== 'paused' && this.screen !== 'results') this.warmup.step(this.screen === 'plaza' ? 3 : 1);
-    // Nothing moves behind the pause menu or an opaque lobby panel: keep the picture that is already there.
-    const still = this.screen === 'paused' || (this.screen === 'plaza' && this.plazaCovered);
+    if (!this.pausedForScreenshot && this.warmup.pending > 0 && this.screen !== 'paused' && this.screen !== 'results') this.warmup.step(this.screen === 'plaza' ? 3 : 1);
+    const still = this.pausedForScreenshot || this.screen === 'paused' || this.screen === 'results'
+      || (this.screen === 'plaza' && this.plazaCovered);
     if (still && !this.frameDirty) return;
     this.frameDirty = false;
     this.renderer.info.reset();
     const inArena = this.screen !== 'plaza';
-    this.vfx.group.visible = this.lootView.group.visible = inArena;
-    if (inArena) this.syncInstances();
+    this.vfx.group.visible = this.lootView.group.visible = this.shadowGroup.visible = inArena;
+    if (inArena) {
+      this.syncInstances();
+      this.drawWorldOverlay();
+      if (this.minimapVisible && (this.radarElapsed >= 0.05 || still)) {
+        this.drawMinimap();
+        this.radarElapsed = 0;
+      }
+    }
     this.grading.render();
   }
 
@@ -5069,7 +5444,7 @@ export class MatchEngine {
     if (document.querySelector('dialog[open]')) return;
     if (e.code === 'Escape' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     if (e.repeat) return;
-    if (this.screen === 'playing') this.keys.add(e.code);
+    if (this.screen === 'playing') this.input.press(e.code);
     if (this.screen === 'playing' || this.screen === 'prematch') {
       if (e.code === 'Digit1') this.selectOfferChoice(0);
       if (e.code === 'Digit2') this.selectOfferChoice(1);
@@ -5087,7 +5462,7 @@ export class MatchEngine {
   };
 
   private readonly handleKeyUp = (e: KeyboardEvent) => {
-    this.keys.delete(e.code);
+    this.input.release(e.code);
   };
 
   private readonly handleVisibility = () => {
@@ -5097,21 +5472,361 @@ export class MatchEngine {
   };
 
   private readonly handleBlur = () => {
-    this.keys.clear();
-    this.turboButtonHeld = false;
-    this.stickX = 0;
-    this.stickZ = 0;
+    this.input.clear();
   };
 
-  private readKeyboardVector(): { x: number; z: number } {
-    let x = 0;
-    let z = 0;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) z -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) z += 1;
-    const len = Math.hypot(x, z);
-    return len > 1 ? { x: x / len, z: z / len } : { x, z };
+  // ===================== ONLINE (lockstep) =====================
+  // Every client runs this same battle from the frames the server relays (src/net). Anything
+  // that changes the battle must happen inside netStep(), on the same step for everyone, and
+  // must not depend on who is watching. Cosmetics use fxr, never this.rng.
+
+  private online: {
+    setup: OnlineSetup;
+    lineup: string[];
+    bySlot: (Squad | undefined)[];
+    starterChoices: string[];
+    starterPick: number;
+    pickSent: string;
+    pickSentAt: number;
+  } | null = null;
+  private net: OnlineBridge | null = null;
+  private stepper: ((dt: number) => void) | null = null;
+  private fxRng = createSeededRandom(0x5f3759df);
+  private onlineMenu = false;
+  private applyingNet = false;
+  private offerProxy = false;
+  private mathPatched = false;
+  private savedBalance: BalanceConfig | null = null;
+  private readonly humanChests = new Map<Squad, { c: ChestEntity; d: number }>();
+
+  /** Cosmetic randomness. Online it must never touch the shared battle generator. */
+  private get fxr(): () => number {
+    return this.online ? this.fxRng : this.rng;
+  }
+
+  get isOnline(): boolean {
+    return this.online !== null;
+  }
+
+  /** Online prematch: the first hero was already chosen and sent. */
+  get onlineStarterPicked(): boolean {
+    return (this.online?.starterPick ?? -1) >= 0;
+  }
+
+  get onlineHumans(): number {
+    return this.squads.filter((s) => s.human).length;
+  }
+
+  setStepper(fn: ((dt: number) => void) | null): void {
+    this.stepper = fn;
+  }
+
+  /** Loads the arena of an online match up to the first-hero pick. */
+  async prepareOnlineMatch(setup: OnlineSetup, bridge: OnlineBridge): Promise<void> {
+    if (this.startingMatch) await this.startingMatch.catch(() => undefined);
+    if (this.screen !== 'plaza') this.returnToPlaza();
+    this.savedBalance ??= this.balance;
+    const cfg = setup.cfg;
+    this.balance = {
+      ...DEFAULT_BALANCE,
+      chestCostCurve: [...APK_BATTLE_MODES.gem_hunt.commonChestCosts],
+      selectedWorld: cfg.world,
+      layout: cfg.layout,
+      gameMode: cfg.mode,
+      selectedModifier: 'random',
+      botDifficulty: cfg.difficulty,
+      botCount: Math.max(0, cfg.squads - 1),
+    };
+    const players = [...setup.players].sort((a, b) => a.slot - b.slot);
+    // Same deck for everybody: the default roster, rotated by the match seed.
+    const roster = ALL_DEFAULT_HERO_IDS.filter((id) => HERO_BY_ID[id] && !id.startsWith('custom_'));
+    const state = {
+      setup: { ...setup, players },
+      lineup: battleLineup({ activeLineup: roster, matchesPlayed: setup.seed % 9973 }),
+      bySlot: [] as (Squad | undefined)[],
+      starterChoices: [] as string[],
+      starterPick: -1,
+      pickSent: '',
+      pickSentAt: 0,
+    };
+    this.online = state;
+    this.net = bridge;
+    this.onlineMenu = false;
+    if (!this.mathPatched) {
+      installDeterministicMath();
+      this.mathPatched = true;
+    }
+    try {
+      await this.startMatch();
+    } catch (err) {
+      if (this.online === state) this.endOnline(false);
+      throw err;
+    }
+    if (this.online !== state) {
+      if (this.screen === 'prematch') this.returnToPlaza();
+      throw new Error('online match cancelled');
+    }
+  }
+
+  /** Everybody picked (or ran out of time): recruit the first heroes and start the countdown. */
+  beginOnlineBattle(starters: number[], left: number[]): void {
+    const online = this.online;
+    if (!online || this.screen !== 'prematch') return;
+    const choices = online.starterChoices;
+    for (const p of online.setup.players) {
+      const sq = online.bySlot[p.slot];
+      if (!sq) continue;
+      const heroId = choices[starters[p.slot] ?? 0] ?? choices[0] ?? 'barbarian';
+      this.recruitHeroForSquad(sq, heroId, 1, this.activeModifier === 'fusion_inicial');
+    }
+    for (const slot of left) {
+      const sq = online.bySlot[slot];
+      if (sq) this.releaseHuman(sq);
+    }
+    this.pendingOffer = null;
+    this.screen = 'playing';
+    this.countdownSeconds = COUNTDOWN_SECONDS;
+    this.sound.countdown(3);
+    this.sound.playBattleMusic(this.balance.selectedWorld, false);
+    this.emitSnapshot();
+  }
+
+  /** Applies one server frame: sticks, actions and players that left. Called before its first step. */
+  applyNetFrame(frame: NetFrame, localSlot: number): void {
+    const online = this.online;
+    if (!online) return;
+    for (const [slot, x, z, b] of frame.i) {
+      const sq = online.bySlot[slot];
+      if (!sq?.human) continue;
+      sq.netX = Math.max(-100, Math.min(100, Math.trunc(x))) / 100;
+      sq.netZ = Math.max(-100, Math.min(100, Math.trunc(z))) / 100;
+      sq.netTurbo = b === 1;
+    }
+    for (const action of frame.a ?? []) this.applyNetAction(action as unknown[]);
+    for (const slot of frame.l ?? []) {
+      const sq = online.bySlot[slot];
+      if (sq && slot !== localSlot) this.releaseHuman(sq);
+    }
+  }
+
+  private applyNetAction(action: unknown[]): void {
+    const [slot, kind, a, b] = action;
+    const sq = typeof slot === 'number' ? this.online?.bySlot[slot] : undefined;
+    if (!sq?.human || !sq.alive || this.screen !== 'playing') return;
+    if (kind === 'spell' && typeof a === 'number' && typeof b === 'string') {
+      this.asSquad(sq, () => {
+        const index = sq.spells[a] === b ? a : sq.spells.indexOf(b as SpellId);
+        if (index >= 0) this.castPlayerSpell(index);
+      });
+    } else if (kind === 'pick' && typeof a === 'string' && typeof b === 'number') {
+      this.asSquad(sq, () => {
+        if (this.pendingOffer?.chestId === a) this.selectOfferChoice(b);
+      });
+    } else if (kind === 'reroll' && typeof a === 'string') {
+      this.asSquad(sq, () => {
+        if (this.pendingOffer?.chestId === a) this.rerollCurrentOffer();
+      });
+    } else if (kind === 'emote' && typeof a === 'number') {
+      this.asSquad(sq, () => {
+        this.emoteSeq = a;
+        this.triggerPlayerEmote();
+      });
+    }
+  }
+
+  /**
+   * Runs player-only code (offers, spells, emotes) for any human squad: it temporarily
+   * stands in as `playerSquad`, with its own pending offer, and the UI is not told.
+   */
+  private asSquad(sq: Squad, fn: () => void): void {
+    this.applyingNet = true;
+    if (sq === this.playerSquad) {
+      try {
+        fn();
+      } finally {
+        this.applyingNet = false;
+      }
+      return;
+    }
+    const player = this.playerSquad;
+    const offer = this.pendingOffer;
+    const goals = [...this.huntGoals];
+    const emote = this.emoteSeq;
+    this.playerSquad = sq;
+    this.pendingOffer = sq.netOffer ?? null;
+    this.offerProxy = true;
+    try {
+      fn();
+    } finally {
+      sq.netOffer = this.pendingOffer;
+      this.playerSquad = player;
+      this.pendingOffer = offer;
+      this.huntGoals.clear();
+      for (const g of goals) this.huntGoals.add(g);
+      this.emoteSeq = emote;
+      this.offerProxy = false;
+      this.applyingNet = false;
+    }
+  }
+
+  private resolveHumanOffers(): void {
+    for (const sq of this.squads) {
+      if (!sq.human) continue;
+      const hit = this.humanChests.get(sq);
+      this.asSquad(sq, () => this.resolvePlayerOffer(hit?.c));
+    }
+    this.humanChests.clear();
+  }
+
+  /** One fixed simulation step of an online battle. */
+  netStep(dt: number): void {
+    this.update(dt, 0);
+  }
+
+  /** Short checksum of the battle so the server can tell when clients drift apart. */
+  netHash(): string {
+    let text = `${Math.round(this.remainingSeconds * 1000)}|${this.loot.length}|`;
+    for (const sq of this.squads) {
+      let hp = 0;
+      for (const u of sq.units) hp += u.hp;
+      text += `${sq.id}:${sq.alive ? 1 : 0}:${Math.round(sq.x * 1000)}:${Math.round(sq.z * 1000)}:${sq.gems}:${sq.coins}:${sq.units.length}:${Math.round(hp)};`;
+    }
+    for (const m of this.monsters) text += m.alive ? `${Math.round(m.hp)},` : 'x,';
+    for (const c of this.chests) text += c.ready ? '1' : '0';
+    return fnv1a(text);
+  }
+
+  /** The local controls, read once per drawn frame and sent to the server. */
+  getLocalIntent(): { x: number; z: number; turbo: boolean } {
+    if (this.onlineMenu || !this.playerSquad?.alive) return { x: 0, z: 0, turbo: false };
+    return this.input.intent();
+  }
+
+  /** Leaves online mode. The battle on screen, if any, carries on locally. */
+  endOnline(notify: boolean): void {
+    if (!this.online && !this.net && !this.mathPatched && !this.stepper) return;
+    const net = this.net;
+    this.online = null;
+    this.net = null;
+    this.stepper = null;
+    this.onlineMenu = false;
+    for (const sq of this.squads) if (sq.human) this.releaseHuman(sq);
+    if (this.mathPatched) {
+      removeDeterministicMath();
+      this.mathPatched = false;
+    }
+    if (notify) net?.leave();
+    this.emitSnapshot();
+  }
+
+  /** Connection lost mid-battle: everybody else becomes a bot and you keep playing. */
+  dropToOffline(): void {
+    this.endOnline(false);
+  }
+
+  /** The match could not start: back to the plaza. */
+  abortOnline(): void {
+    this.endOnline(false);
+    if (this.screen !== 'plaza') this.returnToPlaza();
+  }
+
+  private releaseHuman(sq: Squad): void {
+    sq.human = false;
+    sq.netX = 0;
+    sq.netZ = 0;
+    sq.netTurbo = false;
+    sq.netOffer = null;
+  }
+
+  private toggleOnlineMenu(open: boolean): void {
+    if (this.screen !== 'playing' || open === this.onlineMenu) return;
+    this.onlineMenu = open;
+    this.handleBlur();
+    this.frameDirty = true;
+    this.sound.click();
+    this.emitSnapshot();
+  }
+
+  private sendOnlinePick(index: number): void {
+    const online = this.online;
+    const offer = this.pendingOffer;
+    if (!online || !offer || !offer.choices[index]) return;
+    if (offer.chestId === null) {
+      if (this.screen !== 'prematch' || online.starterPick >= 0) return;
+      online.starterPick = index;
+      this.net?.sendStarter(index);
+      this.sound.click();
+      this.emitSnapshot();
+      return;
+    }
+    if (this.screen !== 'playing' || !this.playerSquad?.alive) return;
+    const key = offer.chestId + ':' + offer.choices.map((c) => c.heroId).join(',');
+    const now = performance.now();
+    if (online.pickSent === key && now - online.pickSentAt < 1500) return;
+    online.pickSent = key;
+    online.pickSentAt = now;
+    this.net?.sendAction(['pick', offer.chestId, index]);
+  }
+
+  private spawnOnlineSquads(map: ParsedWorldMap): void {
+    const online = this.online!;
+    const players = online.setup.players;
+    const total = Math.min(map.playerSpawns.length, Math.max(players.length, 1 + this.balance.botCount));
+    const shuffledNames = this.pickUniqueRandom(BOT_NAMES, BOT_NAMES.length);
+    online.bySlot = [];
+    for (let i = 0; i < total; i++) {
+      const sp = map.playerSpawns[i];
+      const p = players[i];
+      const isPlayer = !!p && p.slot === online.setup.slot;
+      const squad = createSquad({
+        id: p ? `p${p.slot}` : `bot-${i}`,
+        name: p ? p.name || 'Jugador' : shuffledNames[(i - players.length) % shuffledNames.length],
+        isPlayer,
+        color: SQUAD_COLORS[i % SQUAD_COLORS.length],
+        x: sp.x,
+        z: sp.z,
+        balance: this.balance,
+      });
+      if (p) {
+        squad.human = true;
+        squad.netX = 0;
+        squad.netZ = 0;
+        squad.netTurbo = false;
+        squad.netOffer = null;
+        squad.outfits = readOutfits(p.outfits);
+        const levels: Record<string, number> = {};
+        for (const [id, lv] of Object.entries(p.levels ?? {})) {
+          if (Number.isInteger(lv)) levels[id] = Math.max(1, Math.min(4, lv));
+        }
+        squad.heroLevels = levels;
+        online.bySlot[p.slot] = squad;
+      }
+      this.worldGroup.add(squad.ringGroup);
+      this.squads.push(squad);
+      if (isPlayer) this.playerSquad = squad;
+    }
+  }
+
+  /** Same seed and counters on every client, right before the arena is filled. */
+  private reseedOnline(): void {
+    const seed = this.online!.setup.seed;
+    this.rng = createSeededRandom(seed);
+    this.fxRng = createSeededRandom(seed ^ 0x2545f491);
+    this.lootSeq = 1;
+    this.killFeedSeq = 1;
+    this.meteorSeq = 0;
+    this.emoteSeq = 0;
+  }
+
+  private onlineOutfitModels(): string[] {
+    if (!this.online) return [];
+    return this.online.setup.players.flatMap((p) => Object.values(readOutfits(p.outfits)));
+  }
+
+  private restoreOfflineBalance(): void {
+    if (this.online || !this.savedBalance) return;
+    this.balance = this.savedBalance;
+    this.savedBalance = null;
   }
 
   private installTestHooks(): void {
@@ -5125,14 +5840,52 @@ export class MatchEngine {
         screen: document.querySelector('#screen-splash:not([hidden])') ? 'splash' : this.screen,
         axes: 'origin at arena center, +x right, +z down',
         world: this.screen === 'plaza' ? 'plaza' : this.currentMap?.theme.id,
+        arena: this.screen === 'plaza' ? this.balance.layout : this.currentMap?.layout,
+        scene: this.screen === 'plaza' ? undefined : this.currentMap?.source,
+        showcase: this.showcaseUnit?.group.userData.modelAlias,
+        companion: this.showcaseAlly?.motion.body.userData.modelAlias,
+        lineup: this.screen === 'plaza' ? battleLineup(this.profile) : this.matchLineup,
+        luckyFinds: this.luck.wins,
+        rings: this.rings && { ground:this.rings.ground.map(r => ({...pos(r), delay:Math.max(0,r.unlock-this.matchElapsed)})),
+          carriers:this.squads.filter(s => s.rings).map(s => ({...pos(s),id:s.id,count:s.rings})),
+          next:this.rings.untilNext(this.matchElapsed,this.remainingSeconds) },
         seconds: this.remainingSeconds, countdown: this.countdownSeconds, offer: this.pendingOffer,
-        player: p && { ...pos(p), vx: p.vx, vz: p.vz, coins: p.coins, gems: p.gems,
-          boots: p.boots, turbo: p.turboActive, spells: p.spells, keys: p.freeChestKeys,
-          units: p.units.map(u => ({ hero: u.heroId, hp: u.hp, fused: u.fused })) },
+        player: p && { ...pos(p), vx: p.vx, vz: p.vz, coins: p.coins, gems: p.gems, rings: p.rings,
+          boots: p.boots, turbo: p.turboActive, spells: p.spells, keys: p.freeChestKeys, fusionKeys: p.fusionKeys,
+          rerolls: p.chestRerollsLeft, units: p.units.map(u => ({ ...pos(u), hero: u.heroId, model: u.visuals.group.userData.modelAlias, hp: u.hp, fused: u.fused })) },
+        trap: this.currentMap?.traps && p ? { kind: this.currentMap.traps.kind, standing: !!this.trapAt(p),
+          state: trapState(this.currentMap.traps.kind, this.matchElapsed), count: this.currentMap.traps.sites.length } : null,
+        gardens: this.gardens.filter(s => !s.cooldown && nearby(s)).map(s => ({...pos(s),kind:s.kind,remaining:s.remaining})),
+        bees: p?.bees, carrots: p?.carrots,
+        party: this.activeModifier === 'pinata_party' && p ? {
+          sticks: p.sticks, keysEarned: Math.floor(p.sticks / sticksPerKey),
+          targets: this.monsters.filter(m => m.pinata && m.alive).map(m => ({...pos(m), tier: m.pinata!.tier, hp: m.hp})),
+        } : undefined,
+        feast: this.activeModifier === 'feast' && p ? { menu: [...p.menu], completed: p.feasts,
+          food: this.loot.filter(l => !l.collected && isFood(l.kind) && nearby(l)).map(l => ({ ...pos(l), kind: l.kind })) } : undefined,
+        ovens: this.elements.ovens.map(o => ({...pos(o), owner:o.owner.id, seconds:+o.life.toFixed(2)})),
+        melted: this.elements.melted,
+        spirits: this.elements.spirits.map(s => ({...pos(s), owner:s.owner?.id, fuse:s.fuse, ice:!s.owner})),
+        cannons: this.minions.filter(m => m.kind === 'canon').map(m => ({ ...pos(m), owner: m.ownerSquadId, seconds: m.life })),
+        waypoint: this.waypoint,
+        treasure: this.treasure && { found: this.treasure.found, fast: this.treasure.fast,
+          target: this.treasure.target && pos(this.treasure.target), seconds: this.treasure.seconds,
+          progress: this.treasure.progress },
+        monsterBook: { round: this.roundBook, target: this.huntProgress, saved: this.profile.monsters },
+        huntGoals: this.screen === 'plaza' ? [] : [...this.huntGoals],
+        bosses: this.bosses.filter(m => m.alive).map(m => {
+          const a = m.special!;
+          return { ...pos(m), hp: m.hp, recovery: +a.recovery.toFixed(2), attack: a.remaining ? {
+            ...pos(a), radius: a.spec.radius, safeCenter: a.spec.hole, name: a.spec.name,
+            seconds: +a.remaining.toFixed(2), danger: !!p && a.contains(p),
+          } : null };
+        }),
         rivals: this.squads.filter(s => !s.isPlayer && s.alive && nearby(s)).map(s => ({ ...pos(s), gems: s.gems })),
         monsters: this.monsters.filter(m => m.alive && nearby(m)).map(m => ({ ...pos(m), kind: m.kind, hp: m.hp })),
         chests: this.chests.filter(c => c.ready && nearby(c)).map(c => ({ ...pos(c), rarity: c.rarity })),
-        loot: this.loot.filter(nearby).map(l => ({ ...pos(l), kind: l.kind })),
+        loot: this.loot.filter(l => !l.collected && nearby(l)).map(l => ({ ...pos(l), kind: l.kind, spell: l.spellId })),
+        allies: this.minions.filter(m => m.ownerSquadId === p?.id).map(m => ({ ...pos(m), kind: m.kind, model: m.motion?.body.userData.modelAlias, life: +m.life.toFixed(1) })),
+        casts: this.lobbedSpells.filter(l => l.ownerSquadId === p?.id).map(l => ({ spell: l.spellId, x: l.targetX, z: l.targetZ })),
         rank: this.lastResult?.rank,
       });
     };
@@ -5154,8 +5907,6 @@ export class MatchEngine {
             this.countdownSeconds = 0;
             this.updateBattleCamera(1);
             this.camera.updateMatrixWorld();
-            this.drawWorldOverlay();
-            this.drawMinimap();
             this.emitSnapshot();
           }
           if (name === 'complete') this.finishMatch();
@@ -5165,6 +5916,7 @@ export class MatchEngine {
       },
       setPausedForScreenshot: (paused: boolean) => {
         this.pausedForScreenshot = paused;
+        this.frameDirty = true;
       },
       setReducedMotion: (enabled: boolean) => {
         this.reducedMotion = enabled;

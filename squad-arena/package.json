@@ -11,7 +11,11 @@
     "test": "playwright test",
     "verify:visual": "playwright test tests/visual.spec.ts",
     "bake-portraits": "node scripts/bake-portraits.mjs",
-    "inspect:canvas": "node scripts/inspect-threejs-canvas.mjs"
+    "inspect:canvas": "node scripts/inspect-threejs-canvas.mjs",
+    "server": "node server/index.mjs",
+    "server:test": "node --test server/test/",
+    "online:playtest": "node scripts/online-playtest.mjs",
+    "deploy:upload": "bash deploy/upload.sh"
   },
   "dependencies": {
     "lil-gui": "^0.21.0",

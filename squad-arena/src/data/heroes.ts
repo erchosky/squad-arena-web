@@ -314,8 +314,8 @@ export const HERO_ROSTER: HeroDefinition[] = [
     attackCooldown: 0.65,
     attackRange: 2.2,
     passiveTitle: 'Botas de Turbo',
-    passiveDesc: 'Otorga +2 Botas de Turbo al reclutarlo y acelera la recarga base.',
-    fusionDesc: 'Otorga +3 Botas de Turbo máximas para rotaciones imparables.',
+    passiveDesc: 'Da 2 botas y acelera el turbo. Desde Clásico invoca un pollito cada 10 s (máx. 3). En Definitivo invoca 2 (máx. 5).',
+    fusionDesc: 'Da 3 botas. Desde Clásico invoca 3 pollitos cada 10 s y en Definitivo, 5.',
     visuals: {
       bodyColor: '#f8fafc', accentColor: '#ef4444', skinColor: '#fef3c7',
       hairOrHatColor: '#ef4444', weaponColor: '#f59e0b', weaponStyle: 'beak',
@@ -632,7 +632,7 @@ export const HERO_ROSTER: HeroDefinition[] = [
     attackRange: 6.5,
     projectileSpeed: 22,
     passiveTitle: 'Cosecha Vital',
-    passiveDesc: 'Genera monedas y gemas extra al farmear cajas/árboles y cura al escuadrón.',
+    passiveDesc: 'Párate junto a un huerto para recoger tres zanahorias. Desde Súper, cada una cura 150 de vida.',
     fusionDesc: 'Duplica las gemas y curaciones de cada recolección.',
     visuals: {
       bodyColor: '#f59e0b', accentColor: '#22c55e', skinColor: '#f6c8a4',
@@ -754,7 +754,7 @@ export const HERO_ROSTER: HeroDefinition[] = [
     attackRange: 8.2,
     projectileSpeed: 26,
     passiveTitle: 'Disparo Sobrecargado',
-    passiveDesc: 'Cada 2 disparos lanza un aguijón sobrecargado con daño crítico masivo.',
+    passiveDesc: 'Recoge colmenas para activar abejas que orbitan y atacan. Cada dos disparos lanza un aguijón crítico.',
     fusionDesc: 'Disparos sobrecargados en área que derriten escuadrones enemigos.',
     visuals: {
       bodyColor: '#facc15', accentColor: '#1e293b', skinColor: '#f6c8a4',
@@ -1164,7 +1164,7 @@ export const HERO_ROSTER: HeroDefinition[] = [
     pelletCount: 3,
     passiveTitle: 'Estación de Curación',
     passiveDesc: '¡Al abrir cofres despliega una Estación de Curación en el suelo que sana continuamente a todo tu escuadrón!',
-    fusionDesc: 'Estación de curación reforzada que además daña a enemigos cercanos.',
+    fusionDesc: 'La estación cubre más terreno y cura 220 por pulso.',
     starAbilities: [
       'Despliega una Estación de Curación al abrir cada cofre.',
       'Cura al instante a todo el escuadrón al aparecer.',

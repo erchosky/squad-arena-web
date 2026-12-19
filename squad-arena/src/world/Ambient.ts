@@ -102,3 +102,48 @@ export function inTheWind(source: THREE.Material): THREE.Material {
   windy.set(source, material);
   return material;
 }
+
+/** One annulus for the storm. Both the gameplay boundary and the moving trim use
+ * the same world-space radius. The transparent interior is never shaded. */
+export function stormRing(outer: number) {
+  const uRadius = { value: outer * .52 };
+  const geometry = new THREE.RingGeometry(1, 2, 128);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), outer);
+  const material = new THREE.ShaderMaterial({
+    uniforms: { uRadius, uTime, uOuter: { value: outer } },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      uniform float uRadius, uOuter;
+      varying vec2 vGround;
+      void main() {
+        vec2 p = position.xy;
+        vGround = normalize(p) * (length(p) < 1.5 ? uRadius - .22 : uOuter);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(vGround, 0., 1.);
+      }`,
+    fragmentShader: `
+      uniform float uRadius, uTime;
+      varying vec2 vGround;
+      void main() {
+        float d = length(vGround) - uRadius;
+        vec4 tint = vec4(.19, .024, .37, .44);
+        if (d < 1.65) {
+          float a = atan(vGround.y, vGround.x);
+          float wave = sin(48. * a + uTime * 2.4);
+          float braid = 1. - smoothstep(.042, .105, abs(abs(d - .39) - abs(wave) * .17));
+          float edge = 1. - smoothstep(.045, .12, abs(d));
+          float pulse = .5 + .5 * sin(a * 12. - uTime * 2.4);
+          vec3 purple = mix(vec3(.22,.009,.39), vec3(.79,.055,.86), braid);
+          purple = mix(purple, vec3(1.,.55 + pulse*.38,1.), edge);
+          float opacity = smoothstep(-.12, -.04, d) * (.8 + .17 * edge);
+          tint = mix(vec4(purple, opacity), tint, smoothstep(.59, 1.64, d));
+        }
+        gl_FragColor = tint;
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const vineWall = new THREE.Mesh(geometry, material);
+  vineWall.rotation.x = -Math.PI / 2;
+  return { vineWall, setVineRadius: (r: number) => { uRadius.value = Math.max(9, r); } };
+}

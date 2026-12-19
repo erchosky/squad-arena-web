@@ -1,3 +1,4 @@
+import { WORLD_BOSS_META } from '../data/bosses';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTFLoaderPlugin, type GLTFParser } from 'three/addons/loaders/GLTFLoader.js';
 import { cloneRigged, mergeSkinnedModel } from './SkinMerge';
@@ -17,6 +18,8 @@ const BAKED_PORTRAITS = new Set<string>([
 ]);
 
 export type AnimKind = 'idle' | 'run' | 'attack';
+
+const isVariant = (alias: string) => alias.startsWith('skin_') || alias.startsWith('evo_') || alias.startsWith('ally_');
 
 const HERO_ANIM_IDS = [
   'barbarian',
@@ -60,8 +63,10 @@ const HERO_ANIM_IDS = [
   'elita',
 ] as const;
 
+const bossRigs = new Set([...Object.values(WORLD_BOSS_META).map(b => b.alias), 'boss_frost', 'ember', 'frost']);
 const ALL_MODEL_ALIASES = [
   ...HERO_ANIM_IDS,
+  'combat', 'furnace', 'ember',
   'barbarian_fused',
   'nita_bear',
   'jessie_turret',
@@ -69,6 +74,8 @@ const ALL_MODEL_ALIASES = [
   'royalrecruit',
   'pinata',
   'hatchling',
+  'monster_guard',
+  'monster_sneakygoblin',
   'monster_bowler',
   'monster_minipekka',
   'boss_tree',
@@ -169,6 +176,8 @@ const RIM_LIT_ALIASES = new Set<string>([
   'boss_yeti',
   'boss_pekka',
   'boss_kaiju_spooky',
+  'monster_guard',
+  'monster_sneakygoblin',
   'monster_bowler',
   'monster_minipekka',
   'hatchling',
@@ -292,12 +301,35 @@ class AssetLibraryImpl {
 
   private readonly clipLoads = new Map<string, Promise<unknown>>();
 
+  private readonly props = new Map<string, THREE.AnimationClip>();
+
+  propClip(alias: string, action: string): THREE.AnimationClip | undefined {
+    return this.props.get(alias + '_' + action);
+  }
+
+  private async loadPropClip(alias: string, action: string): Promise<void> {
+    const key = alias + '_' + action;
+    try {
+      const file = alias === 'party_0' ? 'party_' + action : key;
+      const gltf = await this.loadGlb(`/local-converted/anims/${file}.glb`);
+      const model = this.cache.get(alias);
+      const clip = gltf.animations[0];
+      if (!model || !clip) return;
+      const tracks = clip.tracks.filter(t => model.scene.getObjectByName(THREE.PropertyBinding.parseTrackName(t.name).nodeName));
+      if (tracks.length) this.props.set(key, new THREE.AnimationClip(key, clip.duration, tracks));
+    } catch (error) {
+      console.warn('Prop animation unavailable', key, error);
+    }
+  }
+
   private async loadWithClips(alias: string): Promise<void> {
     const rig = alias === 'barbarian_fused' ? 'barbarian' : alias;
-    if (HERO_ANIM_IDS.some((id) => id === rig)) {
+    if (isVariant(rig) || bossRigs.has(rig) || HERO_ANIM_IDS.some((id) => id === rig)) {
       let clips = this.clipLoads.get(rig);
       if (!clips) {
-        clips = Promise.all((['idle', 'run', 'attack'] as const).map((kind) => this.loadAnimClip(rig, kind)));
+        // The stationary turret's idle file has no channels. Rest in its bind pose.
+        const kinds: AnimKind[] = rig.startsWith('ally_turret_') ? ['attack'] : ['idle', 'run', 'attack'];
+        clips = Promise.all(kinds.map(kind => this.loadAnimClip(rig, kind)));
         this.clipLoads.set(rig, clips);
       }
       // The model becomes available only once it can move.
@@ -306,6 +338,8 @@ class AssetLibraryImpl {
       return;
     }
     await this.loadOne(alias);
+    const actions = alias === 'party_0' ? ['idle', 'shake', 'hit'] : alias === 'furnace' ? ['active'] : alias === 'gemmine' ? ['active', 'active_bounce'] : alias.startsWith('chest_') ? ['open'] : [];
+    await Promise.all(actions.map(action => this.loadPropClip(alias, action)));
   }
 
   async preloadWorldProps(worldId: string): Promise<void> {
@@ -416,12 +450,28 @@ class AssetLibraryImpl {
     return bound;
   }
 
+  private readonly accessories = new Map<string, THREE.Mesh>();
+
+  /** Unit-sized, centred meshes. Share the geometry and material across all shots and pickups. */
+  combatModel(name: string): THREE.Mesh | undefined {
+    return this.accessories.get(name);
+  }
+
   private async loadOne(alias: string, after?: Promise<unknown>): Promise<void> {
     try {
-      const gltf = await this.loadGlb(`/local-converted/models/${alias}.glb?v=4`);
+      const gltf = await this.loadGlb(`/local-converted/models/${alias}.glb?v=${alias === 'combat' ? 12 : 4}`);
       await after;
       const rawRoot = gltf.scene || gltf.scenes[0];
       if (!rawRoot) return;
+
+      if (alias === 'combat') {
+        for (const part of rawRoot.children) {
+          if (!(part instanceof THREE.Mesh)) continue;
+          part.userData.assetLibraryClone = true;
+          this.accessories.set(part.name, part);
+        }
+        return;
+      }
 
       const zUp = Z_UP_ALIASES.has(alias);
       const container = new THREE.Group();
@@ -508,7 +558,7 @@ class AssetLibraryImpl {
           }
 
           const hasVCol = Boolean(mesh.geometry.attributes.color);
-          const isRimLit = RIM_LIT_ALIASES.has(alias);
+          const isRimLit = bossRigs.has(alias) || isVariant(alias) || RIM_LIT_ALIASES.has(alias);
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const m of mats) {
             if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
@@ -544,7 +594,7 @@ class AssetLibraryImpl {
         sm.boundingSphere = modelSphere.clone().applyMatrix4(invMesh);
         sm.frustumCulled = true;
       });
-      const animated = HERO_ANIM_IDS.some(id => id === alias) || alias === 'barbarian_fused';
+      const animated = alias.startsWith('party_') || alias === 'furnace' || isVariant(alias) || bossRigs.has(alias) || HERO_ANIM_IDS.some(id => id === alias) || alias === 'barbarian_fused';
       if (animated) mergeSkinnedModel(container, modelSphere);
       const size = new THREE.Vector3();
       const center = new THREE.Vector3();

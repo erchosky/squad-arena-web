@@ -1,8 +1,18 @@
+import type { SpellId } from '../data/gameConfig';
+import type { Food } from '../game/Feast';
 import type { WorldThemeId } from '../world/SceneMapLoader';
 
 const AUDIO_BASE = '/local-converted/audio';
 
+const spellClips: Record<SpellId, string> = {
+  fuego: 'fire_hit', hielo: 'freeze', curacion: 'heal', furia: 'rage',
+  bomba: 'bomb', rayo: 'lightning', encoger: 'shrink', tronco: 'log',
+  barril: 'barrel', canon: 'cannon', horno: 'furnace',
+};
+
 export class SoundFX {
+  private chopIndex = 0;
+  private lastPickup = new Map<string, number>();
   private ctx: AudioContext | null = null;
   private muted = false;
   private lastHitTime = 0;
@@ -98,7 +108,7 @@ export class SoundFX {
 
   /** Clips of the first seconds in the lobby and in a match. */
   private preload(): void {
-    for (const key of ['sfx_click', 'sfx_play_go', 'sfx_modifier', 'sfx_coin', 'sfx_gem', 'sfx_chest', 'sfx_key',
+    for (const key of ['sfx_boot', 'sfx_spell_pickup', 'sfx_crate_break', 'sfx_click', 'sfx_play_go', 'sfx_modifier', 'sfx_coin', 'sfx_gem', 'sfx_chest', 'sfx_key',
       'sfx_reroll', 'sfx_horns', 'vo_cd3', 'vo_cd2', 'vo_cd1', 'sfx_ui_purchase', 'sfx_ui_evolve', 'vo_fusion']) this.load(key);
   }
 
@@ -216,8 +226,15 @@ export class SoundFX {
     this.playRealSfx('sfx_gem', 0.55);
   }
 
-  boot(): void {
-    this.playTone(420, 880, 0.14, 'sawtooth', 0.08);
+  pickup(item: Food | 'carrot' | 'boot' | 'heart' | 'spell_pickup'): void {
+    const now = performance.now();
+    if (now - (this.lastPickup.get(item) ?? -Infinity) < 100) return;
+    this.lastPickup.set(item, now);
+    this.playRealSfx('sfx_' + item, 0.52);
+  }
+
+  crateBreak(): void {
+    this.playRealSfx('sfx_crate_break', 0.46);
   }
 
   heal(): void {
@@ -236,8 +253,9 @@ export class SoundFX {
     }
   }
 
-  chop(): void {
-    this.playTone(210, 110, 0.075, 'square', 0.06);
+  chop(crystal: boolean, fell: boolean): void {
+    if (fell) this.playRealSfx(crystal ? 'sfx_crystal_fall' : 'sfx_tree_fall', 0.58);
+    else this.playRealSfx(crystal ? 'sfx_crystal_chop' : 'sfx_chop_' + (1 + this.chopIndex++ % 3), 0.48);
   }
 
   chestOpen(): void {
@@ -257,18 +275,12 @@ export class SoundFX {
     this.playRealSfx('vo_final_stretch', 0.88);
   }
 
-  spell(kind: 'damage' | 'buff', spellId?: string): void {
-    if (spellId === 'fuego' || spellId === 'bomba') {
-      this.playRealSfx('sfx_spell_fire', 0.68);
-    } else if (spellId === 'hielo') {
-      this.playRealSfx('sfx_spell_freeze', 0.68);
-    } else if (spellId === 'curacion') {
-      this.playRealSfx('sfx_spell_heal', 0.68);
-    } else if (spellId === 'furia') {
-      this.playRealSfx('sfx_spell_rage', 0.68);
-    } else {
-      this.playRealSfx('sfx_spell', 0.65);
+  spell(kind: 'damage' | 'buff', spellId?: SpellId): void {
+    if (spellId) {
+      this.playRealSfx('sfx_spell_' + spellClips[spellId], 0.65);
+      return;
     }
+    this.playRealSfx('sfx_spell', 0.65);
     if (kind === 'damage') {
       this.playTone(300, 72, 0.22, 'sawtooth', 0.06);
     }
@@ -302,7 +314,7 @@ export class SoundFX {
       royaleking: 'sfx_hero_royaleking',
       drt: 'sfx_hero_drt',
       optimus: 'sfx_hero_optimus',
-      elita: 'sfx_hero_optimus',
+      elita: 'sfx_hero_elita',
     };
     const file = map[heroId];
     if (file) {

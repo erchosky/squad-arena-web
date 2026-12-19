@@ -1,3 +1,5 @@
+import { isFood } from './Feast';
+import type { HeroRarity } from '../data/heroes';
 import type { BalanceConfig, BotDifficulty, ModifierId } from '../data/gameConfig';
 import {
   canPickTriggerFusion,
@@ -28,11 +30,13 @@ export interface BotIntent {
 }
 
 export interface BotWorldView {
+  gardens?: import('./Garden').GardenSite[];
   squads: Squad[];
-  chests: { id: string; x: number; z: number; ready: boolean }[];
+  chests: { id: string; x: number; z: number; ready: boolean; rarity: HeroRarity }[];
   monsters: { id: string; x: number; z: number; alive: boolean; kind: string; hp: number }[];
   trees: { id: string; x: number; z: number; alive: boolean }[];
   loot: { x: number; z: number; kind: string; collected: boolean }[];
+  rings?: { x: number; z: number }[];
   vineRadius: number;
   /** Centre of the vine circle: the gem mine, which is not always at the origin. */
   center: { x: number; z: number };
@@ -64,6 +68,7 @@ export function computeBotIntent(
   world: BotWorldView,
   dt: number,
   rng: () => number,
+  treasure?: { x: number; z: number } | null,
 ): BotIntent {
   if (!bot.alive) {
     return { moveX: 0, moveZ: 0, turbo: false, castSpell: false };
@@ -115,14 +120,14 @@ export function computeBotIntent(
   for (const other of world.squads) {
     if (other.id === bot.id || !other.alive) continue;
     const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-    if (d > 20) continue;
+    if (d > (other.rings ? 32 : 20)) continue;
     const otherPower = getSquadPowerScore(other);
     // A badly hurt squad also leaves fights it would otherwise accept.
     const fleeAt = myHpRatio < 0.45 ? myPower * 0.8 : myPower / diff.fleeRatio;
     if (otherPower > fleeAt && d < nearestThreatDist) {
       nearestThreat = other;
       nearestThreatDist = d;
-    } else if (myPower > otherPower * diff.chaseRatio && myHpRatio > 0.55 && d < nearestPreyDist
+    } else if (myPower > otherPower * (other.rings ? 1 : diff.chaseRatio) && myHpRatio > 0.55 && d < nearestPreyDist
       && fromCenter(other) < goalRadius) {
       nearestPrey = other;
       nearestPreyDist = d;
@@ -162,6 +167,29 @@ export function computeBotIntent(
     // Squads cannot overlap: two of them after the same chest would push each other forever.
     && !rivals.some((r) => Math.hypot(p.x - r.x, p.z - r.z) < 4.5);
 
+  // Contest the mine once equipped, or grab an exposed ring on the way.
+  if (world.rings && nearestPreyDist > 4) {
+    let best = bot.units.length > 2 || bot.units.some(u => u.fused) ? 42 : 13;
+    let goal;
+    for (const item of world.rings) {
+      const d = Math.hypot(item.x - bot.x, item.z - bot.z);
+      if (d < best && fromCenter(item) < retreatRadius && safe(item)) { best = d; goal = item; }
+    }
+    if (goal) {
+      if (best < 1.8) return {moveX:0, moveZ:0, turbo:false, castSpell:false};
+      return {moveX:(goal.x-bot.x)/best, moveZ:(goal.z-bot.z)/best, goal, turbo:best>7 && bot.boots>.6, castSpell:false};
+    }
+  }
+
+  // Keep the retreat and threat checks above. A key is worth spending before the next dig.
+  if (treasure && safe(treasure) && fromCenter(treasure) < retreatRadius
+    && !bot.fusionKeys && !bot.freeChestKeys && nearestPreyDist > 4) {
+    const dx = treasure.x - bot.x, dz = treasure.z - bot.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 1.8) return { moveX: 0, moveZ: 0, turbo: false, castSpell: false };
+    return { moveX: dx / d, moveZ: dz / d, goal: treasure, turbo: d > 10 && bot.boots > 1, castSpell: false };
+  }
+
   // Fight prey: stop inside attack ring to burst them down, chase if outside!
   const inReach = nearestPreyDist <= Math.max(3.4, attackR * 0.85);
   if (bot.aiChaseTimer < 0) bot.aiChaseTimer = Math.min(0, bot.aiChaseTimer + dt);
@@ -199,26 +227,29 @@ export function computeBotIntent(
     bot.aiStateTimer = diff.decisionCadence * (0.8 + rng() * 0.4);
     bot.aiDesiredTurbo = false;
 
-    const chestCost = getNextChestCost(bot, world.balance, world.modifier);
-
-    // Priority A: Open chest if we have enough coins!
-    if (bot.coins >= chestCost) {
-      let bestChest: { x: number; z: number } | null = null;
-      let bestDist = Infinity;
-      for (const c of world.chests) {
-        if (!c.ready) continue;
-        if (fromCenter(c) > goalRadius || !safe(c)) continue;
-        const d = Math.hypot(c.x - bot.x, c.z - bot.z);
-        if (d < bestDist) {
-          bestDist = d;
-          bestChest = c;
-        }
+    // In survival the price depends on the individual chest.
+    let bestChest: { x: number; z: number } | null = null;
+    let bestDist = Infinity;
+    for (const c of world.chests) {
+      if (!c.ready || bot.coins < getNextChestCost(bot, world.balance, world.modifier, c.rarity)) continue;
+      if (fromCenter(c) > goalRadius || !safe(c)) continue;
+      const d = Math.hypot(c.x - bot.x, c.z - bot.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestChest = c;
       }
-      if (bestChest) {
-        bot.aiTargetX = bestChest.x;
-        bot.aiTargetZ = bestChest.z;
-        bot.aiDesiredTurbo = bestDist > 12 && bot.boots > 1.0;
+    }
+    for (const site of world.gardens ?? []) {
+      const d = Math.hypot(site.x-bot.x, site.z-bot.z);
+      if (d < Math.min(bestDist, 16) && site.usable(bot) && fromCenter(site) <= goalRadius && safe(site)) {
+        bestChest = site;
+        bestDist = d;
       }
+    }
+    if (bestChest) {
+      bot.aiTargetX = bestChest.x;
+      bot.aiTargetZ = bestChest.z;
+      bot.aiDesiredTurbo = bestDist > 12 && bot.boots > 1.0;
     } else {
       // Priority B: Grab nearby gems/coins/boots lying on the ground
       let bestLoot: { x: number; z: number } | null = null;
@@ -228,7 +259,7 @@ export function computeBotIntent(
         if (fromCenter(l) > goalRadius || !safe(l)) continue;
         const d = Math.hypot(l.x - bot.x, l.z - bot.z);
         if (d > 16) continue;
-        const val = l.kind === 'gem' ? 18 : l.kind === 'spell' ? 14 : l.kind === 'boot' ? 10 : 8;
+        const val = l.kind === 'stick' ? 23 : isFood(l.kind) ? (bot.menu.has(l.kind) ? 11 : 27) : l.kind === 'fusionKey' ? 36 : l.kind === 'key' ? 21 : l.kind === 'gem' ? 18 : l.kind === 'spell' ? 14 : l.kind === 'boot' ? 10 : 8;
         const s = val - d;
         if (s > bestLootScore) {
           bestLootScore = s;
@@ -287,6 +318,9 @@ export function computeBotIntent(
       }
     }
   }
+
+  if (world.gardens?.some(s => s.kind === 'carrot' && s.usable(bot) && fromCenter(s) <= goalRadius &&
+    Math.hypot(s.x-bot.x, s.z-bot.z) < 3)) return {moveX:0,moveZ:0,turbo:false,castSpell:false};
 
   // Check if we are already stopped near a monster or tree we are farming -> STOP to attack!
   for (const m of world.monsters) {

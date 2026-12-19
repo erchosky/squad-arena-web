@@ -16,18 +16,16 @@
       <!-- ================= PRE-2.0 SPLASH / TITLE SCREEN (UNLOCKS REAL AUDIO) ================= -->
       <section id="screen-splash" class="screen-layer splash-overlay" aria-label="Pantalla de inicio">
         <div class="splash-card">
-          <div class="splash-kicker">EDICIÓN CLÁSICA PRE-2.0 · LOCAL</div>
-          <h1 class="splash-title">SQUAD ARENA</h1>
-          <p class="splash-sub">39 Héroes Pre-2.0 · 7 Mundos y Jefes Reales · 14 Modificadores · 8 Hechizos · Audio Original</p>
-          <div class="splash-badges">
-            <span>⚔️ 114 Animaciones 3D</span>
-            <span>👹 7 Jefes de Mundo 3D</span>
-            <span>🏗️ Plaza 3D Interactiva</span>
+          <div class="splash-team" aria-hidden="true">
+            <img src="/local-converted/ui/portraits/goblin_super.png" alt="" />
+            <img src="/local-converted/ui/portraits/barbarian_super.png" alt="" />
+            <img src="/local-converted/ui/portraits/chicken_super.png" alt="" />
           </div>
+          <h1 class="splash-title">SQUAD <span>ARENA</span></h1>
           <button id="btn-enter-plaza" class="btn-play-primary splash-cta" type="button">
-            <span>▶ ¡TOCA PARA ENTRAR A LA PLAZA!</span>
+            <span>ENTRAR EN LA PLAZA</span>
           </button>
-          <div id="splash-load-status" class="splash-status">⏳ Cargando modelos 3D, mapas y audio original...</div>
+          <div id="splash-load-status" class="splash-status">Preparando la plaza…</div>
         </div>
       </section>
 
@@ -123,9 +121,7 @@
           <div class="sb-bottom-bar">
             <div class="sb-bottom-left">
               <button class="sb-squad-hero-btn" data-tab="squad" type="button">
-                <div class="sb-squad-btn-art">
-                  <img src="/local-assets/profile_pictures/classic_barbarian.png" alt="Squad" draggable="false" />
-                </div>
+                <div id="plaza-hand" aria-hidden="true"></div>
                 <span class="sb-squad-btn-title">SQUAD</span>
                 <span id="badge-evolve-count" class="sb-evolve-count-bubble" hidden>4</span>
               </button>
@@ -134,7 +130,7 @@
             <div class="sb-bottom-right">
               <!-- Compact Mode & World Selector Card (replaces 4 tiny web pills!) -->
               <button id="btn-mode-card" class="sb-mode-card" data-tab="modes" type="button">
-                <span id="mode-card-world" class="sb-mode-world-pill">🌿 Mundo Verde</span>
+                <img id="mode-world-art" alt="" /><span id="mode-card-world" class="sb-mode-world-pill">🌿 Mundo Verde</span>
                 <strong id="mode-card-title">💎 CAZA DE GEMAS</strong>
                 <small id="mode-card-meta">🎲 Aleatorio · 🤖 Competitivo · 4:00</small>
               </button>
@@ -164,8 +160,8 @@
             <div class="sc-title-wrap">
               <h2 id="squad-header-title">🛡️ PERSONAJES</h2>
               <span class="sc-header-pill">Mazo: <strong id="lineup-count" class="num">38/38</strong></span>
-              <button id="btn-preset-meta15" class="sc-preset-btn" type="button" title="Mazo Competitivo Liga de Escuadrones (15 héroes meta)">🏆 Meta Top 1 (15)</button>
-              <button id="btn-preset-all" class="sc-preset-btn" type="button" title="Activar todos los héroes disponibles">🌟 Todos</button>
+              <button id="btn-preset-meta15" class="sc-preset-btn" type="button" title="Cinco de cada rareza">Mazo de liga</button>
+              <button id="btn-preset-all" class="sc-preset-btn" type="button" title="Activar todos los héroes disponibles">Todos</button>
             </div>
             <div class="sc-header-currencies">
               <span class="sc-mini-chip"><img class="ui-ico xs" src="/local-converted/ui/icon_star.png" alt="" /> <strong id="squad-stars-val" class="num">470/500</strong></span>
@@ -174,7 +170,15 @@
           </div>
 
           <!-- View A: Full-Screen Rarity-Colored Character Cards Grid -->
+          <nav id="squad-tabs" aria-label="Squad">
+            <button type="button" id="show-next">Próxima batalla</button>
+            <button type="button" id="show-collection">Colección</button>
+          </nav>
           <div id="squad-grid-view" class="sc-grid-stage">
+            <div id="battle-roster">
+              <p id="lineup-info"></p>
+              <div id="battle-cards"></div>
+            </div>
             <div id="hero-grid" class="sc-hero-grid"></div>
           </div>
 
@@ -220,7 +224,25 @@
               <button id="btn-reset-quests" class="sc-action-pill" type="button">🔄 NUEVAS MISIONES</button>
             </div>
           </div>
+          <nav class="book-tabs" aria-label="Secciones del libro">
+            <button type="button" id="book-quests" aria-pressed="true">Misiones</button>
+            <button type="button" id="book-hunts" aria-pressed="false">
+              <img src="/local-converted/ui/icon_boss.png" alt=""> <span class="hunt-long">Caza de </span>Jefes <span id="hunt-total"></span>
+            </button>
+            <button type="button" id="book-monsters" aria-pressed="false">Monstruos</button>
+          </nav>
+          <div id="monster-book" hidden>
+            <div class="collection-heading"><strong id="collection-count"></strong>
+              <span>Elige a quién seguir. Cada nivel da energía al terminar la partida.</span></div>
+            <div id="monster-list"></div>
+          </div>
           <div id="quests-list" class="sc-list-scroll"></div>
+          <div id="hunt-book" hidden>
+            <div class="hunt-inner">
+              <div id="hunt-picker" aria-label="Elige un jefe"></div>
+              <article id="hunt-detail"></article>
+            </div>
+          </div>
         </div>
 
         <!-- Cofre Estelar Tab -->
@@ -385,15 +407,18 @@
           <div class="sc-header">
             <button class="sc-back-btn" data-back-home="1" type="button">◀ VOLVER</button>
             <div class="sc-title-wrap">
-              <h2>🌍 MUNDOS REALES Y MODOS</h2>
+              <h2>MUNDOS Y MODOS</h2>
             </div>
-            <div class="sc-header-currencies"></div>
+            <button type="button" class="btn-play-primary compact" id="arena-play">JUGAR</button>
           </div>
           <div class="modes-layout">
             <div class="modes-section">
-              <h3>Mapa del Mundo</h3>
+              <h3>Elige tu mundo</h3>
               <div id="world-cards" class="world-grid"></div>
-              <h3 style="margin-top: 14px">Modificador de Partida</h3>
+              <h3 id="arena-label">Elige tu mapa</h3>
+              <div id="arena-cards" aria-labelledby="arena-label"></div>
+              <p id="route-summary" hidden></p>
+              <h3>Modificador de partida</h3>
               <div id="modifier-cards" class="modifier-grid"></div>
             </div>
             <div class="modes-section">
@@ -452,8 +477,9 @@
               <p id="prematch-mod-desc">Descripción del modificador</p>
             </div>
           </div>
-          <h3 class="prematch-prompt">¡ELIGE TU PRIMER HÉROE! <span class="key-hint">(Teclas 1, 2 o 3)</span></h3>
+          <h3 class="prematch-prompt">ELIGE TU PRIMER PERSONAJE</h3>
           <div id="prematch-choices" class="chest-choices-row"></div>
+          <div class="battle-tip">Párate para atacar · Mantén el turbo para atacar más rápido</div>
         </div>
       </section>
 
@@ -539,14 +565,15 @@
             </div>
           </div>
 
-          <div id="hud-minimap-wrap" class="minimap-wrap" hidden>
-            <canvas id="minimap-canvas" width="136" height="136"></canvas>
-          </div>
+          <button id="hud-minimap-wrap" type="button" class="minimap-wrap" aria-label="Pausar y ampliar el mapa" hidden>
+            <canvas id="minimap-canvas" width="256" height="256" aria-label="Radar de la arena"></canvas>
+          </button>
         </div>
 
         <!-- BOTTOM-LEFT: Official Battle Mod Square Art Card + Subtle Floating Joystick -->
         <div class="hud-bottom-left">
           <div class="sb-hud-mod-card" title="Modificador de Batalla activo">
+            <div id="feast-menu" hidden></div>
             <img id="hud-mod-art" class="sb-hud-mod-img" src="/local-converted/ui/mod_doble_problema.png" alt="" draggable="false" />
             <span id="hud-mod-pill" class="sb-hud-mod-name">Doble Problema</span>
           </div>
@@ -596,6 +623,8 @@
             <div>
               <h2 id="res-title">¡VICTORIA CAMPEÓN!</h2>
               <p id="res-subtitle">Has dominado la arena</p>
+              <p id="res-hunt" hidden></p>
+              <p id="res-collection" hidden></p>
             </div>
           </div>
 
@@ -643,6 +672,24 @@
         </div>
       </section>
 
+      <dialog id="dialog-profile" closedby="any" aria-labelledby="profile-title">
+        <form class="player-card">
+          <header><h2 id="profile-title">MI PERFIL</h2>
+            <button type="button" class="profile-close" aria-label="Cerrar sin guardar" autofocus>✕</button>
+          </header>
+          <div class="profile-identity">
+            <img class="portrait-preview" alt="" />
+            <input aria-label="Nombre de jugador" maxlength="18" required pattern=".*\S.*" />
+            <div><img class="ui-ico sm" src="/local-converted/ui/icon_trophy.png" alt="Trofeos" />
+              <strong class="profile-score"></strong></div>
+          </div>
+          <div class="profile-stats"></div>
+          <div class="portrait-heading">AVATAR <strong class="portrait-caption" aria-live="polite"></strong></div>
+          <div class="portrait-grid" role="group" aria-label="Elige tu avatar"></div>
+          <button class="btn-play-primary compact" type="submit">GUARDAR</button>
+        </form>
+      </dialog>
+
       <!-- ================= NATIVE SETTINGS DIALOG ================= -->
       <dialog id="dialog-settings" closedby="any" aria-labelledby="settings-title">
         <div class="dialog-inner wide">
@@ -680,15 +727,29 @@
 
       <!-- ================= NATIVE PAUSE DIALOG ================= -->
       <dialog id="dialog-pause" aria-labelledby="pause-title">
-        <div class="dialog-inner">
-          <h1 id="pause-title">⏸️ PARTIDA EN PAUSA</h1>
-          <p class="dialog-sub">El combate se detiene mientras decides.</p>
+        <div class="dialog-inner pause-panel">
+          <section class="atlas">
+            <canvas id="atlas-map" width="768" height="768" aria-label="Mapa de la arena. Toca para marcar un destino"></canvas>
+            <div class="atlas-key">
+              <span><i></i> Rival</span>
+              <span><img src="/local-converted/ui/icon_gemmine.png" alt=""> Mina</span>
+              <span><img src="/local-converted/ui/icon_chest_rare.png" alt=""> Cofre</span>
+              <span><img src="/local-converted/ui/icon_boss.png" alt=""> Jefe</span>
+            </div>
+          </section>
+          <section class="pause-actions">
+          <h1 id="pause-title">PARTIDA EN PAUSA</h1>
+          <p id="atlas-title"></p>
+          <p id="atlas-hazard" hidden></p>
+          <p id="atlas-hint" aria-live="polite"></p>
+          <button type="button" id="atlas-clear" hidden>Quitar marca</button>
           <div class="dialog-stack">
             <button id="btn-resume" class="btn-play-primary compact" type="button" autofocus>▶️ REANUDAR</button>
             <button id="btn-pause-restart" class="btn-secondary" type="button">🔄 Reiniciar Partida</button>
             <button id="btn-pause-editor" class="btn-secondary" type="button">🎛️ Editor de Balanceo</button>
             <button id="btn-pause-quit" class="btn-danger" type="button">🚪 Salir a la Plaza</button>
           </div>
+          </section>
         </div>
       </dialog>
 

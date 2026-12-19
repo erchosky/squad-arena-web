@@ -1,3 +1,4 @@
+import { evolutionModel } from '../data/evolutions';
 import * as THREE from 'three';
 import { APK_BATTLE_MODES } from '../data/apkLogicData';
 import { EVOLUTION_TIERS, HERO_BY_ID, type HeroDefinition, type HeroRarity } from '../data/heroes';
@@ -7,10 +8,12 @@ import { createHeroMesh, type UnitVisualRefs } from '../world/ProceduralModels';
 export interface SquadUnit {
   uid: string;
   heroId: string;
+  level: number;
   def: HeroDefinition;
   fused: boolean;
   hp: number;
   maxHp: number;
+  healerBonus: number;
   damage: number;
   attackCooldown: number;
   attackTimer: number;
@@ -31,7 +34,17 @@ export interface SquadUnit {
 export interface Squad {
   id: string;
   name: string;
+  outfits?: Readonly<Record<string, string>>;
   isPlayer: boolean;
+  /** Online: a human squad (ours or a remote player's) moved by the server frames. */
+  human?: boolean;
+  netX?: number;
+  netZ?: number;
+  netTurbo?: boolean;
+  /** Online: this player's hero levels (otherwise the local profile or the bot difficulty). */
+  heroLevels?: Readonly<Record<string, number>>;
+  /** Online: the chest offer of a remote human, simulated on every client. */
+  netOffer?: import('./MatchTypes').PendingChestOffer | null;
   color: string;
   x: number;
   z: number;
@@ -47,7 +60,9 @@ export interface Squad {
   traderCoinProgress: number;
   drtCoinProgress: number;
   gems: number;
+  rings: number;
   freeChestKeys: number;
+  fusionKeys: number;
   chestRerollsLeft: number;
   kills: number;
   fusionsCount: number;
@@ -60,18 +75,24 @@ export interface Squad {
   /** Seconds the current Turbo has lasted. */
   turboSeconds: number;
   // Active buffs / debuffs
+  menu: Set<import('./Feast').Food>;
+  sticks: number;
+  feasts: number;
+  carrots: number;
   rageTimer: number;
   freezeTimer: number;
   shrinkTimer: number;
   inVines: boolean;
   vineExposureSec: number;
   // Active hero ability timers & orbiting bees (Bea)
+  chickTimer: number;
   witchSummonTimer: number;
   medicPackTimer: number;
   maxSurgeTimer: number;
   optimusPulseTimer: number;
   grassTurboFxTimer: number;
   beeAngle: number;
+  bees: number;
   beeHitCooldown: number;
   beeMeshes: THREE.Group[];
   // Spells (1 slot normally, 2 with Mago)
@@ -163,7 +184,9 @@ export function createSquad(opts: {
     traderCoinProgress: 0,
     drtCoinProgress: 0,
     gems: 0,
+    rings: 0,
     freeChestKeys: 0,
+    fusionKeys: 0,
     chestRerollsLeft: opts.balance.chestRerollsPerMatch,
     kills: 0,
     fusionsCount: 0,
@@ -173,17 +196,23 @@ export function createSquad(opts: {
     turboActive: false,
     wasTurboActive: false,
     turboSeconds: 0,
+    menu: new Set(),
+    sticks: 0,
+    feasts: 0,
+    carrots: 0,
     rageTimer: 0,
     freezeTimer: 0,
     shrinkTimer: 0,
     inVines: false,
     vineExposureSec: 0,
+    chickTimer: 0,
     witchSummonTimer: 3.5,
     medicPackTimer: 3.0,
     maxSurgeTimer: 4.0,
     optimusPulseTimer: 4.5,
     grassTurboFxTimer: 0,
     beeAngle: 0,
+    bees: 0,
     beeHitCooldown: 0,
     beeMeshes: [],
     spells: [],
@@ -222,7 +251,7 @@ export function getNextChestCost(
   modifier: ModifierId,
   chestRarity: HeroRarity = 'common',
 ): number {
-  if (squad.freeChestKeys > 0) return 0;
+  if (squad.freeChestKeys > 0 || squad.fusionKeys > 0) return 0;
   if (modifier === 'cofres_1_moneda') return 1;
   const count = Math.max(0, squad.units.length - 1);
   const modeDef = APK_BATTLE_MODES[balance.gameMode];
@@ -296,7 +325,8 @@ export function addUnitToSquad(opts: {
   const maxHp = Math.round(def.hp * tier.hpMult * hpMult + sanadoraBonus);
   const damage = Math.round(def.damage * tier.dmgMult * dmgMult);
 
-  const visuals = createHeroMesh(def, fused);
+  const model = squad.outfits?.[heroId] ?? (squad.isPlayer ? evolutionModel(heroId, heroLevel, fused) : undefined);
+  const visuals = createHeroMesh(def, fused, model);
   if (fused && def.apkStats?.fusionScaleMult && def.apkStats.fusionScaleMult > 1.45) {
     // e.g. Chicken IncreaseSize=60% in character_fusions.csv!
     visuals.group.scale.multiplyScalar(def.apkStats.fusionScaleMult / 1.4);
@@ -308,9 +338,11 @@ export function addUnitToSquad(opts: {
   const unit: SquadUnit = {
     uid: `u-${unitUidSeq++}`,
     heroId,
+    level: heroLevel,
     def,
     fused,
     hp: maxHp,
+    healerBonus: sanadoraBonus,
     maxHp,
     damage,
     attackCooldown: def.attackCooldown,
@@ -330,17 +362,6 @@ export function addUnitToSquad(opts: {
   };
 
   squad.units.push(unit);
-
-  // If this unit is Curandera (BattleHealer), immediately boost all other squad members' max HP
-  if (heroId === 'battlehealer') {
-    const addHp = fused ? 750 : 400;
-    for (const u of squad.units) {
-      if (u.uid !== unit.uid) {
-        u.maxHp += addHp;
-        u.hp = Math.min(u.maxHp, u.hp + addHp);
-      }
-    }
-  }
 
   // If this unit is Pollo (Chicken), immediately boost Turbo boots
   if (heroId === 'chicken') {
@@ -368,7 +389,6 @@ export function addUnitToSquad(opts: {
         scene,
         fused: true,
       });
-      recomputeFormationOffsets(squad);
       return { unit: fusedRes.unit, fusedTriggered: true, fusedUnit: fusedRes.unit };
     }
   }
@@ -377,43 +397,44 @@ export function addUnitToSquad(opts: {
   return { unit, fusedTriggered: false };
 }
 
-export function canPickTriggerFusion(squad: Squad, heroId: string): boolean {
-  const unfused = squad.units.filter((u) => u.heroId === heroId && !u.fused).length;
-  return unfused >= 2;
+export function canPickTriggerFusion(squad: Squad, heroId: string, copies = 1, clones = false): boolean {
+  if (squad.fusionKeys > 0) return true;
+  const unfused = squad.units.filter((u) => (clones || u.heroId === heroId) && !u.fused).length;
+  return unfused + copies >= 3;
 }
 
 export function recomputeFormationOffsets(squad: Squad): void {
-  // Real characters.csv Position hierarchy:
-  // 'defender' (El Primo, Barbarian King) -> outermost shield vanguard
-  // 'front' (Barbarian, Shelly, Hog Rider, Bandit, Trader, etc.) -> front ring
-  // 'mid' -> inner-mid ring
-  // 'back' (Colt, Archer, Archer Queen, Wizard, Medic, Bea, Max, Ruffs, Leon) -> protected core
-  const defenders = squad.units.filter((u) => u.def.apkStats?.position === 'defender');
-  const fronts = squad.units.filter((u) => u.def.formation === 'front' && u.def.apkStats?.position !== 'defender');
-  const mids = squad.units.filter((u) => u.def.formation === 'mid');
-  const backs = squad.units.filter((u) => u.def.formation === 'back');
-
-  const n = squad.units.length;
-  if (n === 1) {
-    squad.units[0].targetOffsetX = 0;
-    squad.units[0].targetOffsetZ = 0;
-    return;
+  // Reconcile the aura on every membership change. A fused healer replaces three bonuses.
+  const total = computeSanadoraHpBonus(squad);
+  for (const unit of squad.units) {
+    const bonus = total - (unit.heroId === 'battlehealer' ? (unit.fused ? 750 : 400) : 0);
+    const delta = bonus - unit.healerBonus;
+    unit.maxHp += delta;
+    unit.hp = Math.min(unit.maxHp, unit.hp + Math.max(0, delta));
+    unit.healerBonus = bonus;
   }
 
-  const placeRing = (list: SquadUnit[], baseRadius: number, phaseOffset: number) => {
-    if (list.length === 0) return;
-    list.forEach((u, i) => {
-      const angle = phaseOffset + (i / list.length) * Math.PI * 2;
-      const r = list.length === 1 && baseRadius < 0.8 ? 0 : baseRadius + (u.fused ? 0.25 : 0);
-      u.targetOffsetX = Math.cos(angle) * r;
-      u.targetOffsetZ = Math.sin(angle) * r;
-    });
-  };
-
-  placeRing(backs, backs.length <= 1 ? 0 : Math.min(1.45, 0.7 + backs.length * 0.15), 0.3);
-  placeRing(mids, Math.min(1.95, 1.1 + mids.length * 0.17), 1.1);
-  placeRing(fronts, Math.min(2.6, 1.35 + fronts.length * 0.2), 0);
-  placeRing(defenders, Math.min(3.15, 1.75 + defenders.length * 0.22), 0.65);
+  // Local +Z is forward. Put defenders on the leading edge and ranged units behind them.
+  const rank = (u: SquadUnit) => u.def.apkStats?.position === 'defender' ? 0
+    : u.def.formation === 'front' ? 1 : u.def.formation === 'mid' ? 2 : 3;
+  const ordered = [...squad.units].sort((a, b) => rank(a) - rank(b));
+  const count = ordered.length;
+  if (!count) return;
+  const rows = Math.max(1, Math.round(Math.sqrt(count)));
+  const spacing = Math.min(1.65, 5.6 / Math.max(1, Math.ceil(count / rows) - 1));
+  let index = 0;
+  for (let row = 0; row < rows; row++) {
+    const width = Math.ceil((count - index) / (rows - row));
+    for (let col = 0; col < width; col++) {
+      const u = ordered[index++];
+      u.targetOffsetX = (col - (width - 1) / 2) * spacing;
+      u.targetOffsetZ = ((rows - 1) / 2 - row) * spacing;
+    }
+  }
+  if (count === 2 && rank(ordered[0]) !== rank(ordered[1])) {
+    ordered[0].targetOffsetZ = .72;
+    ordered[1].targetOffsetZ = -.72;
+  }
 }
 
 export function updateSquadRingVisual(squad: Squad, isAttackingEnemy: boolean): void {

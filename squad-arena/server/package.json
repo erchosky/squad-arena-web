@@ -1,0 +1,16 @@
+{
+  "name": "squad-arena-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Matchmaking y lockstep online de Squad Arena",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}

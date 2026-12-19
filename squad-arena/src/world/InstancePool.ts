@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { INSTANCED_DEPTH } from './SkinMerge';
+import { INSTANCED_DEPTH, instancedVariant } from './SkinMerge';
 
 /**
  * Many small short-lived copies of one geometry in a single draw call. The owner refills it every
@@ -7,32 +7,33 @@ import { INSTANCED_DEPTH } from './SkinMerge';
  */
 export class InstancePool {
   private mesh: THREE.InstancedMesh;
-  private alpha: THREE.InstancedBufferAttribute | null = null;
+  private scalar: THREE.InstancedBufferAttribute | null = null;
   private count = 0;
 
   constructor(
     private readonly parent: THREE.Object3D,
     private readonly geometry: THREE.BufferGeometry,
-    private readonly material: THREE.Material,
-    private readonly opts: { capacity?: number; tinted?: boolean; fade?: boolean; castShadow?: boolean; receiveShadow?: boolean; renderOrder?: number } = {},
+    private material: THREE.Material,
+    private readonly opts: { capacity?: number; tinted?: boolean; fade?: boolean; strip?: boolean; castShadow?: boolean; receiveShadow?: boolean; renderOrder?: number } = {},
   ) {
-    if (opts.fade) addInstanceAlpha(material);
+    this.material = instancedVariant(material);
+    if (opts.fade) addInstanceAlpha(this.material);
     this.mesh = this.build(opts.capacity ?? 32);
   }
 
   private build(capacity: number): THREE.InstancedMesh {
-    // Per-instance alpha lives on the geometry, so faded pools need their own copy of it.
-    const geometry = this.opts.fade ? this.geometry.clone() : this.geometry;
+    // A per-instance scalar lives on the geometry, so these pools need their own copy.
+    const geometry = this.opts.fade || this.opts.strip ? this.geometry.clone() : this.geometry;
     const mesh = new THREE.InstancedMesh(geometry, this.material, capacity);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     if (this.opts.tinted) {
       mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
       mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     }
-    if (this.opts.fade) {
-      this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
-      this.alpha.setUsage(THREE.DynamicDrawUsage);
-      geometry.setAttribute('instanceAlpha', this.alpha);
+    if (this.opts.fade || this.opts.strip) {
+      this.scalar = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+      this.scalar.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute(this.opts.strip ? 'instanceStrip' : 'instanceAlpha', this.scalar);
     }
     mesh.userData.assetLibraryClone = true; // geometry and material outlive the mesh
     mesh.customDepthMaterial = INSTANCED_DEPTH;
@@ -51,22 +52,22 @@ export class InstancePool {
     this.count = 0;
   }
 
-  push(matrix: THREE.Matrix4, color?: THREE.Color, alpha = 1): void {
+  push(matrix: THREE.Matrix4, color?: THREE.Color, scalar = 1): void {
     const capacity = this.mesh.instanceMatrix.count;
     if (this.count >= capacity) {
       const old = this.mesh;
-      const oldAlpha = this.alpha;
+      const oldAlpha = this.scalar;
       this.mesh = this.build(capacity * 2);
       this.mesh.instanceMatrix.array.set(old.instanceMatrix.array);
       if (old.instanceColor) this.mesh.instanceColor!.array.set(old.instanceColor.array);
-      if (oldAlpha) this.alpha!.array.set(oldAlpha.array);
+      if (oldAlpha) this.scalar!.array.set(oldAlpha.array);
       this.parent.remove(old);
       old.dispose();
-      if (this.opts.fade) old.geometry.dispose();
+      if (this.opts.fade || this.opts.strip) old.geometry.dispose();
     }
     matrix.toArray(this.mesh.instanceMatrix.array, this.count * 16);
     if (color && this.mesh.instanceColor) color.toArray(this.mesh.instanceColor.array, this.count * 3);
-    if (this.alpha) this.alpha.array[this.count] = alpha;
+    if (this.scalar) this.scalar.array[this.count] = scalar;
     this.count++;
   }
 
@@ -77,7 +78,7 @@ export class InstancePool {
     if (count === 0) return;
     upload(mesh.instanceMatrix, count);
     if (mesh.instanceColor) upload(mesh.instanceColor, count);
-    if (this.alpha) upload(this.alpha, count);
+    if (this.scalar) upload(this.scalar, count);
   }
 
   clear(): void {

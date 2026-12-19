@@ -41,7 +41,7 @@ function localAssetPackPlugin(): Plugin {
     writeBundle(options) {
       if (!options.dir) return;
       const sources = [
-        ['local-assets', '../asset_pack/assets', ['scene', 'grading', 'profile_pictures', 'font']],
+        ['local-assets', '../asset_pack/assets', ['scene', 'grading', 'profile_pictures', 'font', 'image']],
         ['local-converted', '../local_converted', ['models', 'anims', 'audio', 'ui']],
       ] as const;
       for (const [prefix, directory, folders] of sources) {
@@ -60,8 +60,19 @@ function localAssetPackPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+// Online battles only pair clients built from the same code (lockstep needs identical simulations).
+const buildId = process.env.BUILD_ID || new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+// Local online server (server/index.mjs) behind the dev and preview servers.
+const onlineProxy = {
+  '/ws': { target: process.env.ONLINE_SERVER ?? 'ws://127.0.0.1:8787', ws: true },
+  '/api/health': { target: (process.env.ONLINE_SERVER ?? 'ws://127.0.0.1:8787').replace(/^ws/, 'http') },
+};
+
+export default defineConfig(({ command }) => ({
   base: './',
+  define: {
+    __BUILD_ID__: JSON.stringify(command === 'serve' ? 'dev' : buildId),
+  },
   plugins: [localAssetPackPlugin()],
   build: {
     target: 'es2022',
@@ -73,5 +84,9 @@ export default defineConfig({
     fs: {
       allow: ['..'],
     },
+    proxy: onlineProxy,
   },
-});
+  preview: {
+    proxy: onlineProxy,
+  },
+}));

@@ -7,6 +7,24 @@ import * as THREE from 'three';
 export const SKINNED_DEPTH = new THREE.MeshDepthMaterial();
 export const INSTANCED_DEPTH = new THREE.MeshDepthMaterial();
 
+const instancedCopies = new WeakMap<THREE.Material, THREE.Material>();
+
+/**
+ * The same holds for colour materials: one drawn by plain and by instanced meshes in the same frame gets its
+ * shader looked up again at every switch. Instanced meshes get their own copy, which shares the textures.
+ */
+export function instancedVariant<T extends THREE.Material>(material: T): T {
+  let copy = instancedCopies.get(material) as T | undefined;
+  if (!copy) {
+    copy = material.clone() as T;
+    copy.onBeforeCompile = material.onBeforeCompile;
+    copy.customProgramCacheKey = material.customProgramCacheKey;
+    material.addEventListener('dispose', () => copy!.dispose());
+    instancedCopies.set(material, copy);
+  }
+  return copy;
+}
+
 type Source = { mesh: THREE.Mesh; material: THREE.Material };
 
 /** Materials that look the same can share a draw call even when the GLB lists them separately. */

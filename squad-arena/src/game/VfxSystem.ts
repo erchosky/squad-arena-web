@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ProjectileArt, shotStyle } from './ProjectileArt';
 import { InstancePool } from '../world/InstancePool';
 
 export interface FloatingText {
@@ -60,6 +61,7 @@ interface LightningStrike {
 }
 
 export interface ActiveProjectile {
+  style?: ReturnType<typeof shotStyle>;
   bolt: boolean;
   glow: THREE.Color;
   ownerSquadId: string;
@@ -145,7 +147,7 @@ function lightningGeometry(): THREE.BufferGeometry {
   return geometry;
 }
 
-function trailTexture(): THREE.CanvasTexture {
+function trailTexture(): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = 32;
   c.height = 128;
@@ -157,11 +159,11 @@ function trailTexture(): THREE.CanvasTexture {
       const side = 1 - Math.abs(x - 15.5) / 16;
       const i = (y * 32 + x) * 4;
       px.data[i] = px.data[i + 1] = px.data[i + 2] = 255;
-      px.data[i + 3] = 255 * Math.pow(along, 1.7) * Math.pow(side, 1.4 + (1 - along) * 2);
+      px.data[i + 3] = 180 * Math.pow(along, 1.7) * Math.pow(side, 1.4 + (1 - along) * 2);
     }
   }
   ctx.putImageData(px, 0, 0);
-  return new THREE.CanvasTexture(c);
+  return c;
 }
 
 const tmpMatrix = new THREE.Matrix4();
@@ -188,9 +190,7 @@ export class VfxSystem {
   private readonly sparkPool = new InstancePool(this.group, GEO_SPARK, new THREE.MeshBasicMaterial(), { tinted: true, capacity: 128 });
   private readonly spherePool = new InstancePool(this.group, GEO_PROJ_SPHERE, glowingMaterial(0.25, 0.75), { tinted: true, capacity: 48 });
   private readonly boltPool = new InstancePool(this.group, GEO_PROJ_BOLT, glowingMaterial(0.25, 0.75), { tinted: true, capacity: 48 });
-  private readonly trailPool = new InstancePool(this.group, GEO_TRAIL, new THREE.MeshBasicMaterial({
-    map: trailTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending,
-  }), { tinted: true, fade: true, capacity: 96, renderOrder: 2 });
+  private readonly shots = new ProjectileArt(this.group, GEO_TRAIL, trailTexture());
   private readonly puffs: Puff[] = [];
   private readonly strikes: LightningStrike[] = [];
   private readonly puffPool = new InstancePool(this.group, GEO_PUFF, glowingMaterial(1, 0.35), { tinted: true, capacity: 96 });
@@ -272,6 +272,7 @@ export class VfxSystem {
     splashRadius?: number;
     knockback?: number;
     color: string;
+    shooter?: string;
     bolt?: boolean;
     /** Falls from the sky and lands on the target after this many seconds. */
     fallTime?: number;
@@ -281,6 +282,7 @@ export class VfxSystem {
     const dist = Math.max(0.01, Math.hypot(dx, dz));
     const fall = opts.fallTime;
     this.projectiles.push({
+      style: shotStyle(opts.shooter),
       bolt: opts.bolt === true,
       glow: colorOf(opts.color),
       ownerSquadId: opts.ownerSquadId,
@@ -462,22 +464,24 @@ export class VfxSystem {
 
     this.spherePool.begin();
     this.boltPool.begin();
-    this.trailPool.begin();
+    this.shots.begin();
     for (const p of this.projectiles) {
       if (!visible(p.x, p.y, p.z, 3)) continue;
       const speed = Math.hypot(p.vx, p.vy, p.vz);
       tmpQuat.setFromUnitVectors(FORWARD, tmpDir.set(p.vx, p.vy, p.vz).divideScalar(speed || 1));
       tmpPos.set(p.x, p.y, p.z);
-      (p.bolt ? this.boltPool : this.spherePool).push(tmpMatrix.compose(tmpPos, tmpQuat, tmpScale.setScalar(1)), p.glow);
+      if (!this.shots.model(p.style, tmpPos, tmpQuat, p.age)) {
+        (p.bolt ? this.boltPool : this.spherePool).push(tmpMatrix.compose(tmpPos, tmpQuat, tmpScale.setScalar(1)), p.glow);
+      }
       const length = Math.min(p.bolt ? 2.6 : 2.0, speed * p.age);
       if (length > 0.1) {
-        tmpScale.set(p.bolt ? 0.42 : 0.72, 1, length);
-        this.trailPool.push(tmpMatrix.compose(tmpPos, tmpQuat, tmpScale), p.glow, 0.7);
+        tmpScale.set(p.bolt ? 0.64 : 0.84, 1, length);
+        this.shots.trail(tmpMatrix.compose(tmpPos, tmpQuat, tmpScale), p.style, p.glow);
       }
     }
     this.spherePool.end();
     this.boltPool.end();
-    this.trailPool.end();
+    this.shots.end();
   }
 
   removeProjectileAt(index: number): void {

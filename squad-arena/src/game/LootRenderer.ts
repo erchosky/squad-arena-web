@@ -1,3 +1,4 @@
+import { isFood } from './Feast';
 import * as THREE from 'three';
 import { InstancePool } from '../world/InstancePool';
 import { lootParts, type LootKind } from '../world/ProceduralModels';
@@ -25,11 +26,11 @@ export class LootRenderer {
   readonly group = new THREE.Group();
   private readonly pools = new Map<string, { base: THREE.Matrix4; pool: InstancePool }[]>();
 
-  private poolsFor(kind: LootKind, color?: string): { base: THREE.Matrix4; pool: InstancePool }[] {
-    const key = kind === 'spell' ? kind + color : kind;
+  private poolsFor(kind: LootKind, color?: string, spellId?: string): { base: THREE.Matrix4; pool: InstancePool }[] {
+    const key = kind === 'spell' ? kind + spellId : kind;
     let list = this.pools.get(key);
     if (!list) {
-      list = lootParts(kind, color).map(({ geometry, material, base }) => ({
+      list = lootParts(kind, color, spellId).map(({ geometry, material, base }) => ({
         base,
         pool: new InstancePool(this.group, geometry, material, {
           capacity: kind === 'coin' || kind === 'gem' ? 96 : 12,
@@ -43,7 +44,7 @@ export class LootRenderer {
 
   /** Creates the pools up front so the first drop of a match does not compile anything. */
   warm(): void {
-    for (const kind of ['coin', 'gem', 'key', 'heart', 'boot'] as const) this.poolsFor(kind);
+    for (const kind of ['coin', 'gem', 'key', 'fusionKey', 'heart', 'boot'] as const) this.poolsFor(kind);
   }
 
   sync(
@@ -61,9 +62,13 @@ export class LootRenderer {
       const size = Math.min(1, 0.35 + l.age * 5) * THREE.MathUtils.clamp(left / 0.35, 0, 1);
       if (size <= 0) continue;
       position.set(l.x, l.y + Math.sin(elapsed * 4.5 + l.phase) * 0.14, l.z);
-      spin.setFromAxisAngle(UP, l.phase + elapsed * 2.8).premultiply(LEAN);
+      // Keep embossed icons facing the camera so the player can identify the spell before pickup.
+      const badge = isFood(l.kind) || l.kind === 'spell' || l.kind === 'key' || l.kind === 'fusionKey' || l.kind === 'heart';
+      const angle = badge ? 0.48 * Math.sin(l.phase + elapsed * 2.4) : l.phase + elapsed * 2.8;
+      spin.setFromAxisAngle(UP, angle).premultiply(LEAN);
+      if (badge) position.y += 0.32;
       matrix.compose(position, spin, scale.setScalar(size));
-      for (const { base, pool } of this.poolsFor(l.kind, l.spellId ? spellColor(l.spellId) : undefined)) {
+      for (const { base, pool } of this.poolsFor(l.kind, l.spellId ? spellColor(l.spellId) : undefined, l.spellId)) {
         pool.push(scratch.multiplyMatrices(matrix, base));
       }
     }

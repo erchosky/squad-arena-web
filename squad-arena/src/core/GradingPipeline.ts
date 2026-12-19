@@ -114,6 +114,8 @@ export class GradingPipeline {
   private readonly scenePass: RenderPass;
   private readonly loader = new THREE.TextureLoader();
   private readonly lutCache = new Map<string, THREE.Texture>();
+  private readonly pending = new Set<string>();
+  private disposed = false;
   private activeKey = '';
 
   constructor(
@@ -133,7 +135,7 @@ export class GradingPipeline {
   }
 
   setSceneGrading(key: WorldThemeId | 'plaza'): void {
-    if (this.activeKey === key) return;
+    if (this.disposed || (this.activeKey === key && this.lutCache.has(key))) return;
     this.activeKey = key;
     this.lutPass.uniforms.uHasLut.value = 0;
 
@@ -144,10 +146,17 @@ export class GradingPipeline {
       return;
     }
 
+    if (this.pending.has(key)) return;
+    this.pending.add(key);
     const file = LUT_FILE_BY_SCENE[key] ?? LUT_FILE_BY_SCENE.grasslands;
     this.loader.load(
       `/local-assets/grading/${file}`,
       (tex) => {
+        this.pending.delete(key);
+        if (this.disposed) {
+          tex.dispose();
+          return;
+        }
         tex.minFilter = THREE.LinearFilter;
         tex.magFilter = THREE.LinearFilter;
         tex.generateMipmaps = false;
@@ -162,7 +171,8 @@ export class GradingPipeline {
       },
       undefined,
       () => {
-        if (this.activeKey === key) this.lutPass.uniforms.uHasLut.value = 0;
+        this.pending.delete(key);
+        if (!this.disposed && this.activeKey === key) this.lutPass.uniforms.uHasLut.value = 0;
       },
     );
   }
@@ -194,6 +204,7 @@ export class GradingPipeline {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const tex of this.lutCache.values()) tex.dispose();
     this.lutCache.clear();
     this.lutPass.dispose();

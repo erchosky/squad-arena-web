@@ -32,6 +32,13 @@ export class Warmup {
     });
   }
 
+  /** Prepares this object ahead of everything else queued, a few milliseconds per frame, then calls `ready`. */
+  first(object: THREE.Object3D, ready: () => void): void {
+    const jobs = this.jobsFor(object);
+    if (jobs.length === 0) ready();
+    else this.jobs.unshift(...jobs, ready);
+  }
+
   /** Spends at most `budget` ms (always at least one job). */
   step(budget: number): void {
     const limit = performance.now() + budget;

@@ -1,3 +1,17 @@
+import { sticksPerKey } from '../game/Pinata';
+import { evolutionModel } from '../data/evolutions';
+import { book, milestone } from '../data/monsterBook';
+import './monsterBook.css';
+import { outfitsFor, outfitPortrait } from '../data/outfits';
+import { bindProfile } from './Profile';
+import { portraitUrl } from '../data/avatars';
+import { FOODS, foodIcon } from '../game/Feast';
+import './battleMenus.css';
+import './comeback.css';
+import { tips } from '../game/Garden';
+import { battleLineup, rarities } from '../game/BattleLineup';
+import { GOALS, HUNT_GOALS, HUNT_REWARD, WORLD_BOSS_META } from '../data/bosses';
+import { attacks } from '../game/BossAttack';
 import {
   CONTINUE_STREAK_COST,
   countHeroesReadyToEvolve,
@@ -10,6 +24,8 @@ import {
   MODIFIERS,
   PASS_TIERS,
   PLAZA_UPGRADES,
+  ROUTE_REWARD,
+  routeId,
   SPELL_BY_ID,
   STAR_CHEST_COST,
   STAR_CHEST_PITY_COUNT,
@@ -27,9 +43,10 @@ import {
   type HeroDefinition,
   type HeroRarity,
 } from '../data/heroes';
-import type { EngineSnapshot, MatchEngine, StarChestReveal } from '../game/MatchEngine';
+import type { MatchEngine } from '../game/MatchEngine';
+import type { EngineSnapshot, StarChestReveal } from '../game/MatchTypes';
 import { AssetLibrary } from '../world/AssetLibrary';
-import { WORLD_THEME_BY_ID, WORLD_THEMES, type WorldThemeId } from '../world/SceneMapLoader';
+import { availableLayouts, layoutName, paintArenaPreview, WORLD_THEME_BY_ID, WORLD_THEMES, type ArenaLayout, type WorldThemeId } from '../world/SceneMapLoader';
 
 type PlazaTab = 'home' | 'squad' | 'shop' | 'pass' | 'quests' | 'starchest' | 'plazabuild' | 'journey' | 'creator' | 'modes';
 
@@ -53,8 +70,12 @@ export class GameUI {
   private readonly htmlCache = new WeakMap<HTMLElement, string>();
 
   private activeTab: PlazaTab = 'home';
+  private bookTab = 'book-quests';
+  private huntWorld: WorldThemeId | null = null;
+  private previewLevel?: number;
   private selectedHeroId = 'barbarian';
   private squadDetailOpen = false;
+  private collectionOpen = false;
   private lastOfferKey = '';
   private lastScreen = '';
   private stickPointerId: number | null = null;
@@ -105,6 +126,21 @@ export class GameUI {
     const next = (i: number) => {
       if (i >= panels.length) {
         for (const img of this.elPlaza.querySelectorAll('img')) void img.decode().catch(() => undefined);
+        // The first opening of a dialog set up its form controls and fonts: 30 ms of layout. Do it now, unseen.
+        const dialogs = [...document.querySelectorAll('dialog')];
+        const warm = (k: number) => {
+          const dialog = dialogs[k];
+          if (!dialog) return;
+          if (!dialog.open && this.engine.currentScreen === 'plaza' && !document.querySelector('dialog[open]')) {
+            dialog.style.visibility = 'hidden';
+            dialog.show();
+            dialog.getBoundingClientRect();
+            dialog.close();
+            dialog.style.visibility = '';
+          }
+          idle(() => warm(k + 1));
+        };
+        idle(() => warm(0));
         return;
       }
       if (this.engine.currentScreen === 'plaza') this[panels[i]](this.engine.getSnapshot());
@@ -347,6 +383,20 @@ export class GameUI {
       btn.addEventListener('click', () => this.setTab('home'));
     });
 
+    for (const id of ['show-next', 'show-collection']) {
+      this.req('#' + id).addEventListener('click', () => {
+        this.collectionOpen = id === 'show-collection';
+        this.engine.sound.click();
+        this.req('#squad-grid-view').scrollTop = 0;
+        this.renderSquadPanel(this.engine.getSnapshot());
+      });
+    }
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.repeat || this.engine.currentScreen !== 'plaza'
+        || document.querySelector('dialog[open]') || this.activeTab === 'home') return;
+      if (this.squadDetailOpen) this.req('#btn-squad-back').click();
+      else this.setTab('home');
+    });
     this.req('#btn-squad-back').addEventListener('click', () => {
       if (this.squadDetailOpen) {
         this.squadDetailOpen = false;
@@ -362,12 +412,30 @@ export class GameUI {
       this.engine.triggerShowcaseAttack();
     });
 
-    this.req('#btn-open-profile').addEventListener('click', () => this.openSettingsDialog());
+    bindProfile(this.engine);
 
+    this.req('#arena-play').addEventListener('click', () => {
+      this.setTab('home');
+      void this.launchMatch();
+    });
     this.req('#btn-play').addEventListener('click', () => void this.launchMatch());
     this.req('#btn-top-starchest').addEventListener('click', () => this.setTab('starchest'));
     this.req('#btn-cycle-mult').addEventListener('click', () => this.engine.cycleArmedMultiplier());
     this.req('#btn-refresh-shop').addEventListener('click', () => this.engine.refreshDailyDeals());
+    for (const id of ['book-quests', 'book-hunts', 'book-monsters']) {
+      this.req('#' + id).addEventListener('click', () => {
+        this.bookTab = id;
+        this.engine.sound.click();
+        this.renderQuestsPanel(this.engine.getSnapshot());
+      });
+    }
+    this.req('#hunt-detail').addEventListener('click', (event) => {
+      if (!(event.target as Element).closest('#hunt-play') || !this.req('#match-loading').hidden) return;
+      this.engine.updateBalance({ selectedWorld: this.huntWorld ?? this.engine.balance.selectedWorld,
+        selectedModifier: 'gigantes_centro' });
+      this.setTab('home');
+      void this.launchMatch();
+    });
     this.req('#btn-reset-quests').addEventListener('click', () => this.engine.resetCompletedQuests());
     this.req('#btn-mute').addEventListener('click', () => this.engine.toggleMute());
     this.req('#btn-hud-mute').addEventListener('click', () => this.engine.toggleMute());
@@ -482,6 +550,17 @@ export class GameUI {
       this.engine.sound.click();
     };
     radarBtn.addEventListener('click', toggleRadar);
+    minimapWrap.addEventListener('click', () => this.engine.setPaused(true));
+    const atlas = this.req<HTMLCanvasElement>('#atlas-map');
+    atlas.addEventListener('click', event => {
+      const rect = atlas.getBoundingClientRect();
+      this.engine.setWaypoint({ u: (event.clientX - rect.left) / rect.width, v: (event.clientY - rect.top) / rect.height });
+      this.paintAtlas(this.engine.getSnapshot());
+    });
+    this.req('#atlas-clear').addEventListener('click', () => {
+      this.engine.setWaypoint(null);
+      this.paintAtlas(this.engine.getSnapshot());
+    });
     window.addEventListener('keydown', (e) => {
       if (!e.repeat && !e.metaKey && !e.ctrlKey && (e.key === 'm' || e.key === 'M') && this.engine.currentScreen === 'playing') {
         toggleRadar();
@@ -673,6 +752,10 @@ export class GameUI {
   }
 
   private setTab(tab: PlazaTab): void {
+    if (tab === 'squad' && this.activeTab !== tab) {
+      this.collectionOpen = false;
+      this.req('#squad-grid-view').scrollTop = 0;
+    }
     this.activeTab = tab;
     if (tab !== 'squad') {
       this.squadDetailOpen = false;
@@ -752,6 +835,7 @@ export class GameUI {
     this.elResults.hidden = snap.screen !== 'results';
 
     if (snap.screen === 'paused' && !this.dialogPause.open && !this.dialogBalance.open && this.req('#match-loading').hidden) {
+      this.paintAtlas(snap);
       this.dialogPause.showModal();
     } else if (snap.screen !== 'paused' && this.dialogPause.open) {
       this.dialogPause.close();
@@ -770,6 +854,9 @@ export class GameUI {
 
   private renderPlaza(snap: EngineSnapshot): void {
     const p = snap.profile;
+    const avatar = this.req<HTMLImageElement>('.sb-avatar-box img');
+    const portraitSrc = portraitUrl(p.settings.avatar);
+    if (avatar.getAttribute('src') !== portraitSrc) avatar.src = portraitSrc;
     this.text('#plaza-player-name', p.playerName);
     this.text('#plaza-trophies', String(p.trophies));
     this.text('#plaza-energy', String(p.portalEnergy));
@@ -831,7 +918,13 @@ export class GameUI {
 
 
     // Bottom-Right Mode & World Selector Card
-    this.text('#mode-card-world', `${world.icon} ${world.name}`);
+    const hand = battleLineup(p);
+    this.setHtml(this.req('#plaza-hand'), rarities.map(r => hand.find(id => HERO_BY_ID[id].rarity === r))
+      .filter((id): id is string => !!id).map(id => this.heroPortraitMarkup(id, p.heroLevels[id] ?? 1, 'hand-face')).join(''));
+    const art = this.req<HTMLImageElement>('#mode-world-art');
+    const src = '/local-converted/ui/world_' + world.id + '.png';
+    if (art.getAttribute('src') !== src) art.src = src;
+    this.text('#mode-card-world', `${world.icon} ${world.name} · ${layoutName(snap.balance.layout)}`);
     this.text('#mode-card-title', snap.balance.gameMode === 'showdown' ? '☠️ SUPERVIVENCIA' : '💎 CAZA DE GEMAS');
 
     const modLabel =
@@ -857,10 +950,11 @@ export class GameUI {
     else if (this.activeTab === 'modes') this.renderModesPanel(snap);
   }
 
-  private heroPortraitMarkup(heroId: string, level: number, sizeClass: string): string {
+  private heroPortraitMarkup(heroId: string, level: number, sizeClass: string, base = false): string {
     const h = HERO_BY_ID[heroId];
     if (!h) return '';
-    const url =
+    const outfit = !base && this.engine.profile.outfits[heroId];
+    const url = outfit ? outfitPortrait(outfit) :
       getHeroPortraitUrl(h, level) ??
       AssetLibrary.getRenderedPortrait(heroId) ??
       AssetLibrary.getRenderedPortrait(h.modelAlias);
@@ -974,7 +1068,95 @@ export class GameUI {
     }), (id) => void this.engine.claimPassTier(Number(id)));
   }
 
+  private renderHunts(snap: EngineSnapshot): void {
+    const id = this.huntWorld ?? snap.activeWorld;
+    const book = snap.profile.hunts;
+    this.syncCards(this.req('#hunt-picker'), 'button', WORLD_THEMES.map(w => {
+      const boss = WORLD_BOSS_META[w.id];
+      const count = book[w.id]?.length ?? 0;
+      return {
+        key: w.id,
+        className: 'hunt-pick' + (w.id === id ? ' selected' : ''),
+        html: `<img src="/bosses/${boss.alias}.webp" alt="${boss.name}" draggable="false">
+          <span aria-label="${count} de 3">${'★'.repeat(count)}<i>${'★'.repeat(3-count)}</i></span>`,
+      };
+    }), key => {
+      this.huntWorld = key as WorldThemeId;
+      this.engine.sound.click();
+      this.renderHunts(this.engine.getSnapshot());
+    });
+    for (const button of this.req('#hunt-picker').querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.card === id));
+    }
+    const world = WORLD_THEME_BY_ID[id];
+    const boss = WORLD_BOSS_META[id];
+    const attack = attacks[id];
+    const tip = attack.hole > 0 ? 'Métete en el centro del anillo o sal por el borde.'
+      : attack.target === 'prey' ? 'Marca tu posición. Muévete en cuanto aparezca el círculo.'
+      : 'Aléjate del jefe cuando veas el círculo rojo.';
+    this.setHtml(this.req('#hunt-detail'), `
+      <div class="hunt-art" style="--sky:${world.skyColor}; --land:${world.cliffColor}">
+        <img class="hunt-land" src="/local-converted/ui/world_${id}.png" alt="">
+        <img class="hunt-boss" src="/bosses/${boss.alias}.webp" alt="">
+        <span>${world.name}</span>
+      </div>
+      <div class="hunt-copy">
+        <h3>${boss.name.slice(boss.name.indexOf(' ') + 1)}</h3>
+        <p><b>${attack.name}.</b> ${tip} Después del golpe recibe un 50 % más de daño.</p>
+        <ul>${GOALS.map(goal => {
+          const done = book[id]?.includes(goal);
+          return `<li class="${done ? 'earned' : ''}"><span>${done ? '✓' : '☆'}</span>${HUNT_GOALS[goal]}
+            <strong>${done ? 'Hecho' : '+' + HUNT_REWARD}<img src="/local-converted/ui/icon_star.png" alt=" fichas"></strong></li>`;
+        }).join('')}</ul>
+        <small>Cada objetivo da fichas estelares una vez por mundo, al terminar la partida.</small>
+        <button id="hunt-play" type="button">JUGAR <span>Gigantes del Centro</span></button>
+      </div>`);
+  }
+
   private renderQuestsPanel(snap: EngineSnapshot): void {
+    const monsters = this.bookTab === 'book-monsters';
+    this.req('#quests-list').hidden = this.bookTab !== 'book-quests';
+    this.req('#btn-reset-quests').hidden = this.bookTab !== 'book-quests';
+    this.req('#hunt-book').hidden = this.bookTab !== 'book-hunts';
+    this.req('#monster-book').hidden = !monsters;
+    for (const id of ['book-quests', 'book-hunts', 'book-monsters']) {
+      this.req('#' + id).setAttribute('aria-pressed', String(this.bookTab === id));
+    }
+    const total = WORLD_THEMES.reduce((n, w) => n + (snap.profile.hunts[w.id]?.length ?? 0), 0);
+    this.text('#hunt-total', `${total}/${WORLD_THEMES.length * GOALS.length}`);
+    if (monsters) {
+      const records = snap.profile.monsters;
+      this.text('#collection-count', book.filter(q => records[q.id]).length + '/' + book.length + ' descubiertos');
+      this.syncCards(this.req('#monster-list'), 'button', book.map(q => {
+        const count = records[q.id] ?? 0;
+        const {level, target, reward} = milestone(q.id, count);
+        const area = q.world ? WORLD_THEME_BY_ID[q.world].name : q.modifier ? MODIFIER_BY_ID[q.modifier].name
+          : q.kind === 'slime' || q.kind === 'skeleton' ? 'Caminos exteriores' : 'Isla central';
+        return {
+          key: q.id, className: 'monster-entry' + (count ? ' discovered' : ''),
+          html: `<span class="monster-portrait"><img src="/bosses/${q.alias}.webp" alt="" draggable="false">
+              <small>Nv. ${level}</small></span>
+            <span class="monster-info"><strong>${q.name}</strong><small>${area}</small>
+              <span class="monster-track"><i style="width:${Math.min(100,count/target*100)}%"></i>
+                <b>${reward ? count + ' / ' + target : count + ' · Máx.'}</b></span></span>
+            <span class="monster-play">${reward ? `<span>+${reward}<img src="/local-converted/ui/icon_energy.png" alt=" energía"></span>` : ''}
+              <b>Jugar</b></span>`,
+        };
+      }), id => {
+        const q = book.find(entry => entry.id === id);
+        if (!q || !this.req('#match-loading').hidden) return;
+        this.engine.quarry = q;
+        this.engine.updateBalance({selectedWorld: q.world ?? this.engine.balance.selectedWorld,
+          selectedModifier: q.modifier ?? 'lluvia_gemas'});
+        this.setTab('home');
+        void this.launchMatch();
+      });
+      return;
+    }
+    if (this.bookTab === 'book-hunts') {
+      this.renderHunts(snap);
+      return;
+    }
     this.syncCards(this.req('#quests-list'), 'div', snap.profile.quests.map((q) => {
       const done = q.current >= q.target;
       const pct = Math.min(100, Math.round((q.current / Math.max(1, q.target)) * 100));
@@ -1096,7 +1278,17 @@ export class GameUI {
   private renderHeroGrid(snap: EngineSnapshot): void {
     const { heroLevels, heroProgress } = snap.profile;
     const lineup = new Set(snap.profile.activeLineup);
-    this.syncCards(this.req('#hero-grid'), 'button', HERO_ROSTER.map((hero) => {
+    const deck = battleLineup(snap.profile);
+    const next = new Set(deck);
+    this.req('#battle-roster').hidden = this.collectionOpen;
+    this.req('#hero-grid').hidden = !this.collectionOpen;
+    this.req('#show-next').setAttribute('aria-pressed', String(!this.collectionOpen));
+    this.req('#show-collection').setAttribute('aria-pressed', String(this.collectionOpen));
+    this.text('#lineup-info', deck.length < lineup.size
+      ? 'Los cofres de la próxima partida saldrán de este grupo. Cambia al terminar la batalla.'
+      : 'Estos son los personajes que pueden salir en tus cofres.');
+    const cards = this.collectionOpen ? HERO_ROSTER : deck.map(id => HERO_BY_ID[id]);
+    this.syncCards(this.req(this.collectionOpen ? '#hero-grid' : '#battle-cards'), 'button', cards.map((hero) => {
       const lvl = heroLevels[hero.id] ?? 1;
       const tier = EVOLUTION_TIERS[Math.min(EVOLUTION_TIERS.length - 1, lvl - 1)];
       const inv = heroProgress[hero.id] ?? EMPTY_INVENTORY;
@@ -1105,6 +1297,8 @@ export class GameUI {
         key: hero.id,
         className: `sc-hero-card rar-${hero.rarity}${lineup.has(hero.id) ? '' : ' inactive'}`,
         html: `
+          ${this.collectionOpen && next.has(hero.id) ? '<span class="next-mark" title="Próxima batalla">✓</span>' : ''}
+          ${this.collectionOpen && outfitsFor(hero.id).length ? '<span class="outfit-mark" title="Aspectos disponibles">👕</span>' : ''}
           <div class="sc-card-art">${this.heroPortraitMarkup(hero.id, lvl, 'hero-portrait')}</div>
           <span class="sc-card-stars">${tier.stars}</span>
           <span class="sc-card-name">${escapeHtml(hero.name)}</span>
@@ -1119,6 +1313,7 @@ export class GameUI {
         `,
       };
     }), (heroId) => {
+      this.previewLevel = undefined;
       this.selectedHeroId = heroId;
       this.squadDetailOpen = true;
       this.lastEvolveNotice = '';
@@ -1134,12 +1329,13 @@ export class GameUI {
     const gridView = this.req('#squad-grid-view');
     const detailView = this.req('#squad-detail-view');
 
+    this.req('#squad-tabs').hidden = this.squadDetailOpen;
     panel.classList.toggle('sc-detail-open', this.squadDetailOpen);
     gridView.hidden = this.squadDetailOpen;
     detailView.hidden = !this.squadDetailOpen;
     this.text('#squad-header-title', this.squadDetailOpen
       ? `🛡️ ${(HERO_BY_ID[this.selectedHeroId]?.name ?? 'HÉROE').toUpperCase()}`
-      : '🛡️ PERSONAJES');
+      : 'SQUAD');
 
     if (!this.squadDetailOpen) {
       this.renderHeroGrid(snap);
@@ -1154,15 +1350,19 @@ export class GameUI {
     const inLineup = snap.profile.activeLineup.includes(hero.id);
     const inv = snap.profile.heroProgress[hero.id] ?? EMPTY_INVENTORY;
     const readyTier = getReadyMergeTier(inv);
-    const hpNow = Math.round(hero.hp * tier.hpMult);
-    const dmgNow = Math.round((hero.dps ?? hero.damage) * tier.dmgMult);
+    const preview = this.previewLevel;
+    const displayed = preview === undefined ? tier : EVOLUTION_TIERS[preview - 1];
+    const variant = evolutionModel(hero.id, displayed.level);
+    const modelTier = variant ? EVOLUTION_TIERS[Number(variant.slice(-1)) - 1] : EVOLUTION_TIERS[1];
+    const hpNow = Math.round(hero.hp * displayed.hpMult);
+    const dmgNow = Math.round((hero.dps ?? hero.damage) * displayed.dmgMult);
 
     this.setHtml(this.req('#hero-stage-banner'), `
       <h3>${escapeHtml(hero.name)}</h3>
       <div class="sc-stage-tags">
         <span class="sc-stage-tag" style="background:${rarity.color}">${rarity.label.toUpperCase()}</span>
         <span class="sc-stage-tag" style="background:#0284c7">${hero.classLabel.toUpperCase()}</span>
-        <span class="sc-stage-tag" style="background:#ca8a04">${tier.stars} ${tier.name.toUpperCase()}</span>
+        <span class="sc-stage-tag" style="background:#ca8a04">${preview ? 'VISTA · ' : ''}${displayed.stars} ${displayed.name.toUpperCase()}</span>
       </div>
     `);
 
@@ -1187,16 +1387,32 @@ export class GameUI {
       'Forma Definitiva al máximo poder.',
     ];
 
+    const outfits = outfitsFor(hero.id);
+    const selected = snap.profile.outfits[hero.id] || '';
+    const options = [{ alias: '', name: 'Original' }, ...outfits];
+    const current = options.find(item => item.alias === selected)!;
     this.setHtml(this.req('#hero-inspector'), `
+      ${outfits.length ? `<section class="outfit-picker" aria-label="Aspectos">
+        <div><span>ASPECTOS</span><strong>${escapeHtml(current.name)}</strong></div>
+        <div class="outfit-list">${options.map(({alias, name}) => `
+          <button type="button" data-outfit="${alias}" aria-pressed="${selected === alias}" aria-label="${escapeHtml(name)}" title="${escapeHtml(name)}">
+            ${alias ? `<img alt="" src="${outfitPortrait(alias)}" draggable="false">` : this.heroPortraitMarkup(hero.id, lvl, 'base-face', true)}
+          </button>`).join('')}</div>
+      </section>` : ''}
       ${mergeButtonHtml}
       ${this.lastEvolveNotice ? `<div style="font-size:0.85rem;font-weight:950;color:#4ade80;text-align:center">${this.lastEvolveNotice}</div>` : ''}
 
+      <div class="evo-caption">
+        <span aria-live="polite">${preview ? 'Vista previa · ' + displayed.name : 'Toca una fase para verla en 3D'}${(preview || !selected) && modelTier !== displayed ? ' · Modelo ' + modelTier.name : ''}</span>
+        ${preview ? '<button data-evo="0" type="button">Volver a mi héroe</button>' : ''}
+      </div>
       <div class="sc-evo-staircase">
-        <div class="sc-evo-step${inv.babies >= 10 ? ' ready' : ''}">★ Bebé<strong class="num">${inv.babies}</strong></div>
-        <div class="sc-evo-step${inv.classics >= 10 ? ' ready' : ''}">★★ Clás.<strong class="num">${inv.classics}</strong></div>
-        <div class="sc-evo-step${inv.supers >= 10 ? ' ready' : ''}">★★★ Súp.<strong class="num">${inv.supers}</strong></div>
-        <div class="sc-evo-step${inv.ultras >= 10 ? ' ready' : ''}">★★★★ Ult.<strong class="num">${inv.ultras}</strong></div>
-        <div class="sc-evo-step">★★★★★ Def.<strong class="num">${inv.ultimates}</strong></div>
+        ${EVOLUTION_TIERS.map(t => `
+          <button type="button" class="sc-evo-step${t.level < 5 && inv[t.key] >= BABIES_PER_MERGE ? ' ready' : ''}"
+            data-evo="${t.level}" aria-pressed="${displayed.level === t.level && (!!preview || !selected)}"
+            aria-label="Ver ${t.name} en 3D · ${inv[t.key]} copias">
+            <span>${t.stars}</span>${['Bebé','Clásico','Súper','Ultra','Def.'][t.level - 1]}<strong class="num">${inv[t.key]}</strong>
+          </button>`).join('')}
       </div>
 
       <div class="sc-stat-row">
@@ -1219,7 +1435,7 @@ export class GameUI {
       </div>
 
       <button id="btn-toggle-lineup" class="btn-secondary" style="width:100%" type="button">
-        ${inLineup ? '✅ Activo en Cofres de Batalla (Quitar)' : '➕ Añadir al Mazo de Cofres'}
+        ${inLineup ? 'Quitar de la rotación' : 'Añadir a la rotación'}
       </button>
     `);
   }
@@ -1228,7 +1444,18 @@ export class GameUI {
     this.req('#hero-inspector').addEventListener('click', (e) => {
       const id = (e.target as Element).closest('button')?.id;
       const heroId = this.selectedHeroId;
-      if (id === 'btn-evolve-hero') {
+      const outfit = (e.target as Element).closest<HTMLElement>('[data-outfit]')?.dataset.outfit;
+      const evo = (e.target as Element).closest<HTMLElement>('[data-evo]')?.dataset.evo;
+      if (evo !== undefined) {
+        this.engine.sound.click();
+        this.previewLevel = Number(evo) || undefined;
+        this.engine.setShowcaseHero(heroId, this.previewLevel);
+      } else if (outfit !== undefined) {
+        this.previewLevel = undefined;
+        this.engine.sound.click();
+        this.engine.equipOutfit(heroId, outfit);
+      } else if (id === 'btn-evolve-hero') {
+        this.previewLevel = undefined;
         const res = this.engine.evolveHero(heroId);
         if (!res) return;
         this.lastEvolveNotice = `✨ ¡Evolucionado a ${res.newTierName}! +${res.starTokens} ⭐ Fichas Estelares · +${res.portalEnergy} ⚡ Viaje`;
@@ -1251,6 +1478,35 @@ export class GameUI {
       this.engine.sound.click();
       this.engine.updateBalance({ selectedWorld: id as WorldThemeId });
     });
+
+    const cards = this.req('#arena-cards');
+    const world = snap.activeWorld;
+    const hunting = snap.balance.selectedModifier === 'treasure';
+    const records = snap.profile.routeRecords;
+    this.req('#route-summary').hidden = !hunting;
+    if (hunting) {
+      const completed = Object.values(records).filter(best => best === 3).length;
+      this.text('#route-summary', `Rutas ${completed}/27 · +${ROUTE_REWARD} fichas estelares al completar cada mapa por primera vez. Cada X en menos de 20 s da 4 gemas extra.`);
+    }
+    this.syncCards(cards, 'button', availableLayouts(world).map(layout => ({
+      key: layout,
+      className: 'arena-option' + (snap.balance.layout === layout ? ' active' : ''),
+      html: `<canvas width="256" height="256" aria-hidden="true" data-world="${world}"></canvas>
+        <span>${layoutName(layout)}</span>
+        ${hunting ? `<small class="route-score">${records[routeId(world, layout)] ?? 0}/3</small>` : ''}`,
+    })), id => {
+      this.engine.sound.click();
+      this.engine.updateBalance({ layout: id as ArenaLayout });
+    });
+    for (const button of cards.querySelectorAll('button')) {
+      const layout = button.dataset.card as ArenaLayout;
+      button.setAttribute('aria-pressed', String(layout === snap.balance.layout));
+      const canvas = button.querySelector('canvas')!;
+      if (!canvas.dataset.requested) {
+        canvas.dataset.requested = '1';
+        void paintArenaPreview(canvas, world, layout);
+      }
+    }
 
     const allOptions: { id: ModifierId | 'random'; name: string; desc: string; art: string }[] = [
       { id: 'random', name: 'Aleatorio', desc: 'Se revela un modificador al azar al entrar.', art: 'banner_gem_hunt' },
@@ -1289,9 +1545,10 @@ export class GameUI {
 
     const world = WORLD_THEME_BY_ID[snap.activeWorld] ?? WORLD_THEMES[0];
     const modeTag = snap.balance.gameMode === 'showdown' ? '☠️ SUPERVIVENCIA' : '💎 CAZA DE GEMAS';
-    this.text('#prematch-world-kicker', `${world.icon} ${world.name.toUpperCase()} · ${modeTag}`);
+    this.text('#prematch-world-kicker', `${world.icon} ${world.name.toUpperCase()} · ${layoutName(snap.balance.layout)} · ${modeTag}`);
     this.req<HTMLImageElement>('#prematch-mod-art').src = `/local-converted/ui/mod_${snap.activeModifier}.png`;
     this.text('#prematch-mod-name', mod.name);
+    this.text('.prematch-prompt', mod.id === 'fusion_inicial' ? 'ELIGE TU FUSIÓN' : 'ELIGE TU PRIMER PERSONAJE');
     this.text('#prematch-mod-desc', mod.desc);
 
     const offer = snap.pendingOffer;
@@ -1300,7 +1557,17 @@ export class GameUI {
     if (key === this.lastOfferKey && this.lastScreen === 'prematch') return;
     this.lastOfferKey = key;
 
-    this.renderChoiceCards(this.req('#prematch-choices'), offer.choices);
+    this.renderChoiceCards(this.req('#prematch-choices'), offer.choices, snap);
+  }
+
+  private paintAtlas(snap: EngineSnapshot): void {
+    const ctx = this.req<HTMLCanvasElement>('#atlas-map').getContext('2d')!;
+    const label = this.engine.paintRadar(ctx, true);
+    this.text('#atlas-title', WORLD_THEME_BY_ID[snap.activeWorld].name + ' · ' + layoutName(snap.balance.layout));
+    this.req('#atlas-hazard').hidden = !this.engine.hazardHint;
+    this.text('#atlas-hazard', this.engine.hazardHint);
+    this.text('#atlas-hint', label || (snap.treasure?.active ? 'Sigue la X o toca para marcar otra ruta.' : 'Toca el mapa para marcar una ruta.'));
+    this.req('#atlas-clear').hidden = !label;
   }
 
   private renderHud(snap: EngineSnapshot): void {
@@ -1316,17 +1583,39 @@ export class GameUI {
     timerEl.classList.toggle('urgent', snap.finalMinuteActive);
 
     const mod = MODIFIER_BY_ID[snap.activeModifier];
-    this.text('#hud-mod-pill', mod.name);
+    const t = snap.treasure;
+    const menu = this.req('#feast-menu');
+    menu.hidden = mod.id !== 'feast';
+    if (!menu.hidden) this.setHtml(menu, FOODS.map(food =>
+      `<img class="${ps.menu.has(food) ? 'served' : ''}" src="${foodIcon(food)}" alt="">`).join(''));
+    this.text('#hud-mod-pill', mod.id === 'deshielo' ? 'Deshielo · +' + snap.melted*3 + ' 💎' : mod.id === 'feast' ? `Menú ${ps.menu.size}/3` : t ? (t.active ? 'Tesoro ' + t.found + '/3' + (t.seconds ? ' · ' + t.seconds + 's' : '') : '¡Ruta 3/3!') : mod.id === 'gigantes_centro' ? `Caza ★ ${snap.huntCount}/3` : mod.name);
+    if (mod.id === 'pinata_party') this.text('#hud-mod-pill', `Palos ${ps.sticks % sticksPerKey}/${sticksPerKey} · 🔑 ${Math.floor(ps.sticks / sticksPerKey)}`);
+    if (mod.id === 'anillos') this.text('#hud-mod-pill', '×' + ps.rings + (snap.nextRing === null ? ' · Final' : ' · ' + snap.nextRing + 's'));
     const modArt = this.req<HTMLImageElement>('#hud-mod-art');
-    const modSrc = `/local-converted/ui/mod_${snap.activeModifier}.png`;
+    const track = this.engine.huntProgress;
+    const quarry = this.engine.quarry;
+    if (track && quarry) {
+      this.text('#hud-mod-pill', track.reward ? `${track.count}/${track.target} · Nv.${track.level}` : '¡Máximo!');
+      modArt.alt = quarry.name;
+    } else modArt.alt = '';
+    const modSrc = quarry ? `/bosses/${quarry.alias}.webp` : `/local-converted/ui/mod_${snap.activeModifier}.png`;
     if (modArt.getAttribute('src') !== modSrc) modArt.src = modSrc;
     this.req('#hud-phase-alert').hidden = !snap.finalMinuteActive;
+    if (snap.finalMinuteActive) {
+      const closing = snap.balance.gameMode === 'showdown' || snap.activeModifier === 'angry_vines';
+      this.text('#hud-phase-alert span', closing ? '¡ZONA FINAL!' : '¡MINA ACTIVA!');
+      this.req('#hud-phase-alert img').hidden = closing;
+    }
 
     const bossBar = this.req('#hud-boss-bar');
     if (snap.nearbyBoss) {
       bossBar.hidden = false;
-      this.text('#hud-boss-name', snap.nearbyBoss.name);
-      this.text('#hud-boss-hp-text', `${snap.nearbyBoss.hp} / ${snap.nearbyBoss.maxHp}`);
+      const boss = snap.nearbyBoss;
+      bossBar.classList.toggle('danger', boss.danger);
+      bossBar.classList.toggle('vulnerable', boss.vulnerable);
+      const signal = boss.danger ? '¡ESQUIVA!' : boss.vulnerable ? '¡ATACA!' : boss.action ? 'A SALVO' : boss.name;
+      this.text('#hud-boss-name', signal);
+      this.text('#hud-boss-hp-text', boss.action || `${boss.hp} / ${boss.maxHp}`);
       const pct = Math.max(0, Math.min(100, (snap.nearbyBoss.hp / Math.max(1, snap.nearbyBoss.maxHp)) * 100));
       this.req('#hud-boss-fill').style.width = `${pct.toFixed(1)}%`;
     } else {
@@ -1372,6 +1661,7 @@ export class GameUI {
         const idx = snap.leaderboard.findIndex((e) => e.id === entry.id) + 1;
         return `<li class="sb-lb-row${entry.isPlayer ? ' me' : ''}${entry.alive ? '' : ' dead'}">
           <span class="sb-lb-pos num">${idx}º</span>
+          ${entry.isPlayer ? `<img class="rank-avatar" src="${portraitUrl(snap.profile.settings.avatar)}" alt="">` : ''}
           <span class="sb-lb-name">${escapeHtml(entry.name)}</span>
           <span class="sb-lb-gems">
             <img class="ui-ico xs" src="/local-converted/ui/icon_gem.png" alt="" />
@@ -1388,15 +1678,17 @@ export class GameUI {
 
     // Top-Right: Gold Coins + "Precio del cofre" Badge + Compact Squad Strip
     this.text('#hud-coins', String(ps.coins));
-    const hasFreeKey = ps.freeChestKeys > 0 || snap.nextChestCost === 0;
+    const fusion = ps.fusionKeys > 0;
+    const keyArt = fusion ? '/local-converted/ui/icon_fusion_key.png' : '/local-converted/ui/icon_key.png';
+    const hasFreeKey = fusion || ps.freeChestKeys > 0 || snap.nextChestCost === 0;
     const canAffordChest = hasFreeKey || ps.coins >= snap.nextChestCost;
-    this.text('#hud-chest-cost', hasFreeKey ? 'GRATIS' : String(snap.nextChestCost));
+    this.text('#hud-chest-cost', fusion ? 'FUSIÓN' : hasFreeKey ? 'GRATIS' : String(snap.nextChestCost));
     this.req('#hud-chest-cost-coin').hidden = hasFreeKey;
     const pricePill = this.req('#hud-chest-cost-pill');
     pricePill.classList.toggle('affordable', canAffordChest);
     pricePill.classList.toggle('free-key', hasFreeKey);
     const priceIco = this.req<HTMLImageElement>('#hud-chest-price-ico');
-    const desiredPriceIco = hasFreeKey ? '/local-converted/ui/icon_key.png' : `/local-converted/ui/icon_chest_${snap.pendingOffer?.rarity ?? 'common'}.png`;
+    const desiredPriceIco = hasFreeKey ? keyArt : `/local-converted/ui/icon_chest_${snap.nextChestRarity}.png`;
     if (priceIco.getAttribute('src') !== desiredPriceIco) priceIco.src = desiredPriceIco;
 
     this.text('#hud-gems', String(ps.gems));
@@ -1404,8 +1696,13 @@ export class GameUI {
     this.text('#hud-fusions', String(ps.fusionsCount));
 
     const keyPill = this.req('#hud-key-pill');
-    keyPill.hidden = ps.freeChestKeys <= 0;
-    this.text('#hud-keys', String(ps.freeChestKeys));
+    keyPill.hidden = !fusion && ps.freeChestKeys <= 0;
+    const keyImg = this.req<HTMLImageElement>('#hud-key-pill img');
+    if (keyImg.getAttribute('src') !== keyArt) {
+      keyImg.src = keyArt;
+      keyPill.title = fusion ? 'El siguiente cofre da un héroe fusionado gratis' : 'Llave de cofre gratis';
+    }
+    this.text('#hud-keys', String(fusion ? ps.fusionKeys : ps.freeChestKeys));
 
     const bootsRow = this.req('#hud-boots-row');
     if (bootsRow.childElementCount !== ps.maxBoots) {
@@ -1427,6 +1724,7 @@ export class GameUI {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'spell-btn';
+        btn.title = sp.desc;
         btn.style.background = `radial-gradient(circle at 32% 24%, ${sp.color}, #1e1b4b)`;
         btn.innerHTML = `<span class="spell-key-tag">${idx === 0 ? 'E' : 'Q'}</span><img class="spell-btn-sprite" src="/local-converted/ui/spell_${spId}.png" alt="${sp.name}" draggable="false" /><small>${sp.name.split(' ')[0]}</small>`;
         btn.addEventListener('click', () => this.engine.castPlayerSpell(idx));
@@ -1444,17 +1742,21 @@ export class GameUI {
           : snap.pendingOffer.rarity === 'rare'
             ? 'COFRE RARO'
             : 'COFRE COMÚN';
-      this.text('#hud-chest-rarity-label', rarLabel);
+      const lucky = !!snap.pendingOffer.lucky && !fusion;
+      picker.classList.toggle('lucky', lucky);
+      this.text('#hud-chest-rarity-label', lucky ? '¡GOLPE DE SUERTE!' : fusion ? 'FUSIÓN GRATIS'
+        : snap.activeModifier === 'doble_problema' ? 'DOBLE ×2'
+        : snap.activeModifier === 'doppelgangers' ? 'CLONES' : rarLabel);
       const chestIco = this.req<HTMLImageElement>('#hud-chest-picker-ico');
-      const desiredChestIco = `/local-converted/ui/icon_chest_${snap.pendingOffer.rarity}.png`;
+      const desiredChestIco = lucky ? '/local-converted/ui/icon_star.png' : fusion ? keyArt : `/local-converted/ui/icon_chest_${snap.pendingOffer.rarity}.png`;
       if (chestIco.getAttribute('src') !== desiredChestIco) chestIco.src = desiredChestIco;
       this.text('#hud-rerolls-left', String(ps.chestRerollsLeft));
       this.req<HTMLButtonElement>('#btn-reroll-chest').disabled = ps.chestRerollsLeft <= 0;
 
-      const offerKey = `${snap.pendingOffer.chestId}|${snap.pendingOffer.choices.map((c) => `${c.heroId}:${c.willFuse}`).join(',')}`;
+      const offerKey = `${snap.pendingOffer.chestId}|${ps.units.map(u => u.uid).join()}|${fusion}|${lucky}|${snap.pendingOffer.choices.map((c) => `${c.heroId}:${c.willFuse}`).join(',')}`;
       if (offerKey !== this.lastOfferKey) {
         this.lastOfferKey = offerKey;
-        this.renderChoiceCards(this.req('#hud-chest-choices'), snap.pendingOffer.choices);
+        this.renderChoiceCards(this.req('#hud-chest-choices'), snap.pendingOffer.choices, snap);
       }
     } else {
       picker.hidden = true;
@@ -1465,6 +1767,7 @@ export class GameUI {
   private renderChoiceCards(
     container: HTMLElement,
     choices: { heroId: string; willFuse: boolean }[],
+    snap: EngineSnapshot,
   ): void {
     const profile = this.engine.profile;
     container.innerHTML = '';
@@ -1475,13 +1778,25 @@ export class GameUI {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = `choice-card rar-${h.rarity}${ch.willFuse ? ' fusion' : ''}`;
-      card.style.animationDelay = `${idx * 45}ms`;
+      card.style.animationDelay = `${idx * 35}ms`;
+      const starter = snap.screen === 'prematch';
+      const clones = snap.activeModifier === 'doppelgangers';
+      const owned = snap.playerSquad?.units.filter(u => !u.fused && (clones || u.heroId === h.id)).length ?? 0;
+      const copies = snap.activeModifier === 'doble_problema' ? 2 : 1;
+      const progress = ch.willFuse ? 3 : Math.min(3, owned + copies);
+      const dots = [1, 2, 3].map(n => `<i class="${n <= owned ? 'owned' : n <= progress ? 'added' : ''}"></i>`).join('');
+      const direct = ch.willFuse && (starter || snap.pendingOffer?.lucky || snap.playerSquad?.fusionKeys);
+      const info = direct ? 'Fusión directa' : starter ? h.classLabel : ch.willFuse ? 'Fusión' : `+${copies} · ${progress}/3`;
+      card.setAttribute('aria-label', h.name + ' · ' + info);
       card.innerHTML = `
         <span class="choice-key">${idx + 1}</span>
-        ${ch.willFuse ? '<span class="fusion-ribbon">★ ¡FUSIÓN! ★</span>' : ''}
+        ${ch.willFuse ? '<span class="fusion-ribbon">¡FUSIÓN!</span>' : ''}
         <div class="choice-portrait-wrap">${this.heroPortraitMarkup(h.id, lvl, 'choice-portrait')}</div>
         <span class="choice-name">${escapeHtml(h.name)}</span>
-        <span class="choice-role">${h.classLabel}</span>
+        ${starter ? `<span class="choice-role">${h.classLabel}</span>
+          <span class="starter-skill">${escapeHtml(tips[h.id] ?? h.passiveTitle)}</span>`
+          : direct ? '<span class="copy-meter direct">Ya fusionado</span>'
+          : `<span class="copy-meter">${dots}<b>${progress}/3</b></span>`}
       `;
       card.addEventListener('click', () => this.engine.selectOfferChoice(idx));
       container.appendChild(card);
@@ -1514,6 +1829,35 @@ export class GameUI {
           ? '💥 ¡ESCUADRÓN ELIMINADO!'
           : `PUESTO #${r.rank}`);
     this.text('#res-subtitle', `${world.icon} ${world.name} · Modificador: ${MODIFIER_BY_ID[r.modifier].name}`);
+    this.req('#res-hunt').hidden = !r.newHunts.length && r.modifier !== 'treasure';
+    const tokens = r.newHunts.length * HUNT_REWARD + r.routeReward;
+    this.text('#res-hunt', r.modifier === 'treasure'
+      ? `Tesoros ${r.treasures}/3 · +${r.fastDigs * 4} gemas por rapidez` + (tokens ? ` · +${tokens} fichas` : '')
+      : `Caza de jefes · +${tokens} fichas estelares`);
+    if (r.modifier === 'garden' && snap.playerSquad) {
+      this.req('#res-hunt').hidden = false;
+      this.text('#res-hunt', 'Zanahorias ' + snap.playerSquad.carrots + ' · Cofres ' + r.chestsOpened + (tokens ? ' · +' + tokens + ' fichas' : ''));
+    }
+    if (r.modifier === 'deshielo') {
+      this.req('#res-hunt').hidden = false;
+      this.text('#res-hunt', `Espíritus derretidos: ${r.melted} · +${3*r.melted} gemas`);
+    }
+    if (r.modifier === 'pinata_party' && snap.playerSquad) {
+      const sticks = snap.playerSquad.sticks;
+      this.req('#res-hunt').hidden = false;
+      this.text('#res-hunt', `Palos arcoíris ${sticks} · Llaves ganadas ${Math.floor(sticks / sticksPerKey)}` + (tokens ? ` · +${tokens} fichas` : ''));
+    }
+    if (r.modifier === 'feast') {
+      this.req('#res-hunt').hidden = false;
+      this.text('#res-hunt', `Festines ${r.feasts} · +${12*r.feasts} gemas` + (tokens ? ` · +${tokens} fichas` : ''));
+    }
+    const {kills, levels, energy} = r.collection;
+    this.req('#res-collection').hidden = kills === 0;
+    this.text('#res-collection', `Libro · Bajas: ${kills}` + (levels ? ` · Niveles: +${levels} · +${energy} de energía` : ''));
+    if (r.modifier === 'anillos' && snap.playerSquad) {
+      this.req('#res-hunt').hidden = false;
+      this.text('#res-hunt', 'Anillos conservados: ' + snap.playerSquad.rings + ' · ' + (snap.playerSquad.rings * 100) + ' gemas incluidas');
+    }
     this.text('#res-gems', String(r.gems));
     this.text('#res-kills', String(r.kills));
     this.text('#res-fusions', String(r.fusions));
@@ -1525,7 +1869,7 @@ export class GameUI {
       .map(
         (row, idx) => `<li class="res-lb-row${row.isPlayer ? ' me' : ''}">
           <strong>${idx + 1}º</strong>
-          <span>${escapeHtml(row.name)}${row.alive ? '' : ' (Eliminado)'}</span>
+          <span>${row.isPlayer ? `<img class="rank-avatar" src="${portraitUrl(snap.profile.settings.avatar)}" alt="">` : ''}${escapeHtml(row.name)}${row.alive ? '' : ' (Eliminado)'}</span>
           <span class="num">${row.units} uds</span>
           <strong class="num"><img class="ui-ico xs" src="/local-converted/ui/icon_gem.png" alt="" /> ${row.gems}</strong>
         </li>`,

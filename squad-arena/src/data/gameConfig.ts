@@ -1,4 +1,9 @@
-import type { WorldThemeId } from '../world/SceneMapLoader';
+import rules from './battleRules.json' with { type: 'json' };
+import { readTallies, type Tallies } from './monsterBook';
+import { readOutfits } from './outfits';
+import { avatarId } from './avatars';
+import { readHunts, type HuntBook } from './bosses';
+import type { ArenaLayout, WorldThemeId } from '../world/SceneMapLoader';
 import { APK_BATTLE_MODES, APK_CHESTS, APK_GLOBALS, APK_SPELLS } from './apkLogicData';
 
 export type ModifierId =
@@ -15,15 +20,23 @@ export type ModifierId =
   | 'golem_meteors'
   | 'hatchling_herder'
   | 'angry_vines'
+  | 'anillos'
+  | 'fusion_inicial'
+  | 'deshielo'
+  | 'artilleria'
+  | 'garden'
+  | 'feast'
+  | 'treasure'
   | 'crystal_forest';
 
-export type SpellId = 'fuego' | 'hielo' | 'furia' | 'curacion' | 'bomba' | 'rayo' | 'encoger' | 'tronco';
+export type SpellId = 'fuego' | 'hielo' | 'furia' | 'curacion' | 'bomba' | 'rayo' | 'encoger' | 'tronco' | 'barril' | 'canon' | 'horno';
 
 export type GameModeId = 'gem_hunt' | 'showdown';
 
 export type BotDifficulty = 'normal' | 'competitivo' | 'top1';
 
 export interface GameSettings {
+  avatar: string;
   musicVolume: number;
   sfxVolume: number;
   floatingJoystick: boolean;
@@ -68,11 +81,61 @@ export interface BalanceConfig {
   botDifficulty: BotDifficulty;
   selectedModifier: ModifierId | 'random';
   selectedWorld: WorldThemeId;
+  layout: ArenaLayout;
   gameMode: GameModeId;
   chestRerollsPerMatch: number;
 }
 
 export const MODIFIERS: ModifierDefinition[] = [
+  {
+    id: 'fusion_inicial',
+    name: 'Fusión inicial',
+    desc: '¡Empieza con una fusión! Elige tu primera unidad ya fusionada. También los rivales.',
+    badgeColor: '#f48df8',
+    icon: '⭐',
+  },
+  {
+    id: 'anillos',
+    name: 'Anillos de poder',
+    desc: 'Cada anillo de la mina vale 100 gemas. Si cae una unidad, sueltas un anillo. Recógelo tras 2,5 s o te lo robarán.',
+    badgeColor: '#ffd33e',
+    icon: '💍',
+  },
+  {
+    id: 'treasure',
+    name: 'Ruta del tesoro',
+    desc: 'Sigue la flecha y párate en cada X. Desentierra tres premios y gana gemas extra por rapidez.',
+    badgeColor: '#fcb735',
+    icon: '🗺️',
+  },
+  {
+    id: 'deshielo',
+    name: 'Fuego y hielo',
+    desc: 'Sigue la flecha hasta los gigantes de hielo. Coloca un horno para derretir sus espíritus y ganar 3 gemas por cada uno. Busca más hornos en las cajas azules.',
+    badgeColor: '#62eaff',
+    icon: '❄️',
+  },
+  {
+    id: 'artilleria',
+    name: 'Fuego cruzado',
+    desc: 'Empieza con un cañón. Dispara durante 18 s. Rompe cajas azules para reponerlo. Solo puedes tener uno activo.',
+    badgeColor: '#50cfff',
+    icon: '💣',
+  },
+  {
+    id: 'garden',
+    name: 'Huerto de miel',
+    desc: 'Elige a Mavis, Bea o Pam. Cosecha al parar, recoge colmenas o abre cofres para curarte. Busca los iconos en el radar.',
+    badgeColor: '#fcb735',
+    icon: '🍯',
+  },
+  {
+    id: 'feast',
+    name: 'Festín de batalla',
+    desc: 'Tortitas para curarte, bastones para el turbo y calabazas para la furia. ¡Junta los tres y gana 12 gemas!',
+    badgeColor: '#ff8b28',
+    icon: '🥞',
+  },
   {
     id: 'doble_problema',
     name: 'Doble Problema',
@@ -104,7 +167,7 @@ export const MODIFIERS: ModifierDefinition[] = [
   {
     id: 'gigantes_centro',
     name: 'Gigantes del Centro',
-    desc: 'Múltiples jefes gigantes patrullan la arena con enormes botines de gemas.',
+    desc: 'Empiezas con un barril de esqueletos. Esquiva el rojo y derrota a los jefes para conseguir llaves de fusión.',
     badgeColor: '#a855f7',
     icon: '👹',
   },
@@ -118,7 +181,7 @@ export const MODIFIERS: ModifierDefinition[] = [
   {
     id: 'pinata_party',
     name: 'Fiesta de Piñatas',
-    desc: '¡Piñatas gigantes 3D aparecen por el mapa y explotan en lluvias de gemas y monedas!',
+    desc: 'Golpea las piñatas para sacar botín. Busca las cuatro gigantes junto a la mina. ¡Cada 5 palos arcoíris ganas una llave!',
     badgeColor: '#f43f5e',
     icon: '🪅',
   },
@@ -231,11 +294,11 @@ export const SPELLS: SpellDefinition[] = [
   {
     id: 'rayo',
     name: 'Rayo',
-    desc: '¡3 relámpagos fulminantes golpean automáticamente a los enemigos cercanos!',
+    desc: 'Golpea a 3 enemigos cercanos. Daño triple a unidades fusionadas.',
     color: '#facc15',
     radius: 6.2,
     duration: 0.4,
-    damage: 380,
+    damage: rules.lightning,
     icon: '⚡',
   },
   {
@@ -247,6 +310,36 @@ export const SPELLS: SpellDefinition[] = [
     duration: 5.0,
     damage: 110,
     icon: '🔻',
+  },
+  {
+    id: 'horno',
+    name: 'Horno',
+    desc: 'Invoca espíritus explosivos cada 3 s durante 18 s. Al colocar otro horno sustituyes el anterior.',
+    color: '#ff8326',
+    radius: 2.8,
+    duration: 18,
+    damage: 340,
+    icon: '🔥',
+  },
+  {
+    id: 'canon',
+    name: 'Cañón',
+    desc: 'Despliega artillería frente a tu escuadra. Cada bala hace daño de área a rivales y monstruos.',
+    color: '#54d8ff',
+    radius: 2.4,
+    duration: 18,
+    damage: 255,
+    icon: '💣',
+  },
+  {
+    id: 'barril',
+    name: 'Barril de esqueletos',
+    desc: 'Golpea al caer y libera hasta tres esqueletos que luchan a tu lado durante 16 segundos.',
+    color: '#b57aff',
+    radius: 3.6,
+    duration: 16,
+    damage: 170,
+    icon: '💀',
   },
   {
     id: 'tronco',
@@ -288,6 +381,7 @@ export const DEFAULT_BALANCE: BalanceConfig = {
   botDifficulty: 'competitivo',
   selectedModifier: 'random',
   selectedWorld: 'grasslands',
+  layout: '1',
   gameMode: 'gem_hunt',
   chestRerollsPerMatch: APK_GLOBALS.battleChestRerollCount,
 };
@@ -452,6 +546,19 @@ export const PLAZA_UPGRADES: PlazaUpgradeDef[] = [
   },
 ];
 
+export const ROUTE_REWARD = 10;
+export const routeId = (world: WorldThemeId, layout: ArenaLayout) => world + '/' + layout;
+
+function readRouteRecords(value: unknown): Record<string, number> {
+  const best: Record<string, number> = {};
+  if (!value || typeof value !== 'object') return best;
+  for (const [id, n] of Object.entries(value)) {
+    if (/^(grasslands|desert|beach|citadel|snowpeak|lava|spooky)\/(1|2|3|showdown)$/.test(id)
+      && id !== 'spooky/3' && Number.isInteger(n) && n > 0 && n <= 3) best[id] = n;
+  }
+  return best;
+}
+
 export interface PlayerProfile {
   playerName: string;
   trophies: number;
@@ -470,10 +577,14 @@ export interface PlayerProfile {
   top5Finishes: number;
   claimedMilestones: number[];
   unlockedPlazaBuildings: string[];
+  outfits: Record<string, string>;
   heroLevels: Record<string, number>;
   heroProgress: Record<string, HeroEvolutionInventory>;
   dailyDeals: ShopDeal[];
   quests: QuestProgress[];
+  monsters: Tallies;
+  hunts: HuntBook;
+  routeRecords: Record<string, number>;
   activeLineup: string[];
   muted: boolean;
   settings: GameSettings;
@@ -745,13 +856,18 @@ export function createDefaultProfile(): PlayerProfile {
     top5Finishes: 0,
     claimedMilestones: [],
     unlockedPlazaBuildings: [],
+    outfits: {},
     heroLevels,
     heroProgress,
     dailyDeals: generateDailyShopDeals(activeLineup),
     quests: createInitialQuests(),
+    monsters: {},
+    hunts: {},
+    routeRecords: {},
     activeLineup,
     muted: false,
     settings: {
+      avatar: avatarId(null),
       musicVolume: 70,
       sfxVolume: 90,
       floatingJoystick: true,
@@ -778,6 +894,10 @@ export function loadProfile(): PlayerProfile {
     return {
       ...def,
       ...parsed,
+      outfits: readOutfits(parsed.outfits),
+      monsters: readTallies(parsed.monsters),
+      hunts: readHunts(parsed.hunts),
+      routeRecords: readRouteRecords(parsed.routeRecords),
       settings: { ...def.settings, ...parsed.settings },
       heroProgress: mergedProgress,
       heroLevels: { ...def.heroLevels, ...mergedLevels },

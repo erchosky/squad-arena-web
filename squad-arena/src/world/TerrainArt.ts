@@ -162,3 +162,53 @@ export function paintPlaza(ctx: Pen, center: number, radius: number): void {
   disk(38,'#77dedb');
   ctx.restore();
 }
+
+/** Inlaid paving around the mine, baked into the ground even on low graphics. */
+export function paintMine(ctx: Pen, x: number, y: number, tile: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(tile / 32, tile / 32);
+  const disk = (r: number, color: string) => oval(ctx, 0, 0, r, r, color);
+  oval(ctx, 0, 4, 132, 132, '#12253d4d');
+  disk(129, '#925534');
+  disk(126, '#ffb52e');
+  disk(122, '#ffeb80');
+  disk(118, '#8292a8');
+  const step = Math.PI / 12;
+  for (let i = 0; i < 24; i++) {
+    ctx.rotate(step);
+    ctx.beginPath();
+    ctx.arc(0, 0, 116, -.12, .12);
+    ctx.arc(0, 0, 83, .12, -.12, true);
+    ctx.closePath();
+    ctx.fillStyle = ['#fff0c8', '#e3e3da', '#f4e9d8'][i % 3];
+    ctx.fill();
+    ctx.strokeStyle = '#fff9e6';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    if (i % 3) continue;
+    // Two-tone emerald waypoints.
+    ctx.beginPath();
+    ctx.moveTo(112, 0);
+    ctx.lineTo(99, 8);
+    ctx.lineTo(86, 0);
+    ctx.lineTo(99, -8);
+    ctx.closePath();
+    ctx.fillStyle = '#168c87';
+    ctx.fill();
+    ctx.strokeStyle = '#c28435';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(109, 0);
+    ctx.lineTo(89, 0);
+    ctx.lineTo(99, -6);
+    ctx.fillStyle = '#72ffcc';
+    ctx.fill();
+  }
+  disk(81, '#24b596');
+  disk(76, '#ffe58e');
+  disk(72, '#9ccbb9');
+  disk(65, '#709b95');
+  disk(58, '#558780');
+  ctx.restore();
+}

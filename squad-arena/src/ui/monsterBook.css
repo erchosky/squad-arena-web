@@ -1,0 +1,92 @@
+#monster-book {
+  flex: 1;
+  overflow-y: auto;
+  touch-action: pan-y;
+  padding: 8px 12px 32px;
+}
+.collection-heading, #monster-list { max-width: 1120px; margin: auto; }
+.collection-heading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0 15px;
+  font-size: .88rem;
+  color: white;
+  text-shadow: var(--stroke-sm);
+}
+.collection-heading strong { color: #ffe66c; font-size: 1.08rem; }
+#monster-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,328px),1fr));
+  gap: 14px;
+}
+.monster-entry {
+  display: grid;
+  grid-template-columns: 25% 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 10px 4px;
+  border: 3px solid var(--ink);
+  border-radius: 17px;
+  color: white;
+  background: linear-gradient(110deg,#3b86d2,#23469d 45%,#202e7c);
+  box-shadow: inset 0 4px #ffffff38,0 4px var(--ink);
+  text-align: left;
+  text-shadow: var(--stroke-sm);
+  touch-action: pan-y;
+}
+.monster-entry:hover { filter: brightness(1.13); }
+.monster-entry:active { transform: translateY(3px); }
+.monster-entry.discovered { background: linear-gradient(110deg,#1dc3ca,#146db6 45%,#203687); }
+.monster-portrait {
+  position: relative;
+  height: 83px;
+  background: radial-gradient(closest-side,#8bdfff,transparent);
+}
+.monster-portrait img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 3px 1px #171238a8); }
+.monster-portrait small {
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: .71rem;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #101943e3;
+  color: #ffe575;
+}
+.monster-info { display: grid; gap: 4px; font-size: clamp(.85rem,3.8vw,1.02rem); }
+.monster-info small { color: #bceffd; font-size: .72rem; }
+.monster-track {
+  position: relative;
+  background: #161a48;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  overflow: hidden;
+  text-align: center;
+  font-size: .75rem;
+  line-height: 18px;
+}
+.monster-track i { position: absolute; inset: 0; background: linear-gradient(#80ed74,#19b277); }
+.monster-track b { position: relative; }
+.monster-play { display: grid; gap: 6px; justify-items: center; }
+.monster-play img { width: 24px; height: 24px; vertical-align: middle; object-fit: contain; }
+.monster-play b {
+  padding: 8px;
+  border-radius: 10px;
+  border: 2px solid var(--ink);
+  background: linear-gradient(#ffed59,#ffa20c);
+  box-shadow: 0 3px var(--ink);
+  font-size: .85rem;
+}
+@media (max-width: 610px), (max-height: 480px) {
+  .book-tabs .hunt-long, .book-tabs img { display: none; }
+  .book-tabs { gap: 4px; }
+  .book-tabs button { font-size: .72rem; min-height: 44px; padding: 5px 7px; }
+  .collection-heading { text-align: center; flex-direction: column; font-size: .75rem; gap: 4px; }
+  #plaza-tab-quests:has(#monster-book:not([hidden])) .sc-header-currencies { display: none; }
+  #plaza-tab-quests:has(#monster-book:not([hidden])) .sc-title-wrap { width: auto; margin: auto; }
+  #plaza-tab-quests:has(#monster-book:not([hidden])) h2 { font-size: .88rem; }
+}
