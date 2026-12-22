@@ -4840,3 +4840,15 @@ button.sc-evo-step { padding: 5px 0; min-width: 0; font-family: inherit; }
   box-shadow: 0 0 0 2px #783c08, inset 0 0 14px #fbbf2459;
   color: white;
 }
+
+/* Si el sistema pide menos movimiento, los menús aparecen sin animación. La partida no cambia. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,34 +1,42 @@
 # Squad Arena
 
+**Partidas 3D de escuadrones en el navegador, contra bots o en línea.**
+
+![Plaza del juego con sus menús y el botón Jugar](docs/capturas/plaza.webp)
+
+| Estado | Dónde funciona | Hecho con |
+| --- | --- | --- |
+| 👉🏼👈🏻 A medias | Navegador, con teclado o pantalla táctil | TypeScript, Three.js, Vite y Node.js |
+
 Proyecto web 3D hecho con TypeScript, Three.js y Vite. El juego incluye partidas locales contra bots, selección de escuadrón, distintos mapas y controles de teclado y táctiles. También hay búsqueda de partida online, evoluciones 3D y un modo Fiesta de Piñatas.
 
-## Cómo se ve jugando
+[Así se ve](#así-se-ve) · [Cómo arrancarlo](#cómo-arrancarlo)
 
-**Partida en escritorio**
+## Así se ve
 
-![Partida de Squad Arena con varios escuadrones en Mundo Verde](capturas/partida-escritorio.png)
+**En partida**
 
-**Plaza principal**
+![Partida con varios escuadrones en Mundo Verde](docs/capturas/partida-escritorio.webp)
 
-![Plaza de Squad Arena con sus menús y el botón Jugar](capturas/plaza.png)
+**Bosque nocturno**
 
-**Otros mapas**
-
-![Partida en el bosque nocturno](capturas/bosque-nocturno.png)
-
-**Partida en móvil**
-
-<img src="capturas/partida-movil.png" width="300" alt="Partida en móvil con el joystick y los botones táctiles">
+![Partida en el bosque nocturno](docs/capturas/bosque-nocturno.webp)
 
 **Fiesta de Piñatas**
 
-![Fiesta de Piñatas con una piñata gigante en partida](capturas/fiesta-pinatas.png)
+![Piñata gigante en plena partida](docs/capturas/fiesta-pinatas.webp)
 
-**Partida online**
+**Modo online**
 
-![Prueba local del modo online](capturas/partida-online.png)
+![Resultado de una partida en línea de prueba](docs/capturas/partida-online.webp)
 
-## Código y ejecución local
+**En el móvil**
+
+<img src="docs/capturas/partida-movil.webp" alt="Partida en móvil con joystick y botones táctiles" width="300">
+
+*Capturas de la versión local completa. Los recursos gráficos no se publican aquí, así que con solo este código el juego no se ve igual.*
+
+## Cómo arrancarlo
 
 El código está en `squad-arena/`. La lógica de juego está en `src/game/`, la interfaz en `src/ui/` y la carga de escenas y modelos en `src/world/`.
 
@@ -42,6 +50,14 @@ npm ci
 npm run dev
 ```
 
-El servidor de emparejamiento está en `squad-arena/server/`. Las capturas online corresponden a pruebas locales. Este repositorio sirve para ver el código y las capturas.
+El servidor de emparejamiento está en `squad-arena/server/` y tiene sus propias dependencias:
+
+```sh
+cd squad-arena/server
+npm ci
+node --test
+```
+
+Las capturas online corresponden a pruebas locales. Este repositorio sirve para ver el código y las capturas.
 
 Proyecto de fans independiente, sin afiliación con Supercell. Las capturas muestran la versión local del proyecto.
